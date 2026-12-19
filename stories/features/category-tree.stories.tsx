@@ -100,6 +100,8 @@ const verifyPostCounts: NonNullable<Story["play"]> = async ({
       await expect(link?.lastElementChild?.textContent).toBe(
         String(expectedCount),
       );
+    } else {
+      await expect(link?.textContent).toBe(name);
     }
   }
 };
