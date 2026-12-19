@@ -308,3 +308,16 @@ test("a blank canonical URL rejects the batch without marking it uploaded", asyn
     assert.equal(current.get(image.id)?.uploadedUrl, undefined);
   }
 });
+
+test("pending tokens in prose, image alt text and titles remain literal", async () => {
+  mockApi();
+  const { images, pending } = pendingFiles(1);
+  const [image] = images;
+  const token = `pending-upload:${image.id}`;
+  const content = `Literal ${token}\n\n![${token}](${token} "${token}")`;
+  const result = await uploadPendingImages(content, pending);
+  assert.equal(
+    result.contentMd,
+    `Literal ${token}\n\n![${token}](/uploads/${image.file.name} "${token}")`,
+  );
+});

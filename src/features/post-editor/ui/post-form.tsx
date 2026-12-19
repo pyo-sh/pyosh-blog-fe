@@ -610,6 +610,10 @@ export function PostForm({
     key: Key,
     value: PostFormValues[Key],
   ) => {
+    if (mutation.isPending) {
+      return;
+    }
+
     setIsDirty(true);
     setValues((currentValues) => ({
       ...currentValues,
@@ -618,7 +622,7 @@ export function PostForm({
   };
 
   function insertPendingFiles(files: FileList | File[]) {
-    if (!editorView) {
+    if (!editorView || mutation.isPending) {
       return;
     }
 
@@ -662,7 +666,7 @@ export function PostForm({
   }
 
   function insertExistingAsset(asset: Asset) {
-    if (!editorView) {
+    if (!editorView || mutation.isPending) {
       return;
     }
 
@@ -760,7 +764,15 @@ export function PostForm({
 
   return (
     <>
+      <div role="status" className="sr-only">
+        {mutation.isPending ? "글 저장 중입니다." : ""}
+      </div>
       <form
+        ref={(form) => {
+          if (form) {
+            form.inert = mutation.isPending;
+          }
+        }}
         onSubmit={handleSubmit}
         className="flex h-full min-h-0 flex-col overflow-hidden bg-background-1"
       >

@@ -188,18 +188,14 @@ export async function uploadPendingImages(
     onStatusChange?.(nextImages);
   }
 
-  let nextContent = contentMd;
+  const nextContent = contentMd.replace(
+    PENDING_IMAGE_PATTERN,
+    (match, prefix: string, id: string, suffix: string) => {
+      const url = nextImages.get(id)?.uploadedUrl;
 
-  for (const image of targets) {
-    const url = nextImages.get(image.id)?.uploadedUrl;
-
-    if (url) {
-      nextContent = nextContent.replaceAll(
-        `${PENDING_IMAGE_PREFIX}${image.id}`,
-        () => url,
-      );
-    }
-  }
+      return url ? `${prefix}${url}${suffix}` : match;
+    },
+  );
 
   return { contentMd: nextContent, pendingImages: nextImages };
 }

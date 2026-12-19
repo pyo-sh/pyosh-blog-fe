@@ -58,6 +58,7 @@ function mockApi() {
   const failedImageGets: string[] = [];
   let missingImage: string | undefined;
   let postReads = 0;
+  let nextUploadGate: Promise<void> | undefined;
   const server = createServer(async (request, response) => {
     const url = new URL(request.url!, apiUrl);
     const pathname = url.pathname.replace(/^\/run-\d+(?=\/)/, "");
@@ -67,7 +68,10 @@ function mockApi() {
       "Access-Control-Allow-Headers",
       "content-type, x-csrf-token",
     );
-    response.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    response.setHeader(
+      "Access-Control-Allow-Methods",
+      "GET, POST, PATCH, OPTIONS",
+    );
     response.setHeader("Cache-Control", "no-store");
     const json = (data: unknown, status = 200) => {
       response.writeHead(status, { "Content-Type": "application/json" });
@@ -97,6 +101,9 @@ function mockApi() {
       }).formData();
       const uploads = form.getAll("files") as File[];
       calls.push(uploads.map((file) => file.name));
+      const uploadGate = nextUploadGate;
+      nextUploadGate = undefined;
+      await uploadGate;
       metadata.push(
         form.get("metadata") ? JSON.parse(String(form.get("metadata"))) : null,
       );
@@ -165,6 +172,19 @@ function mockApi() {
       posts.push(post);
       return json({ post }, 201);
     }
+    if (pathname === "/admin/posts/1" && request.method === "PATCH") {
+      const payload = JSON.parse(
+        (await body(request)).toString(),
+      ) as CreatePostBody;
+      const post = {
+        ...posts[0],
+        title: payload.title,
+        contentMd: payload.contentMd,
+        status: payload.status ?? posts[0].status,
+      };
+      posts[0] = post;
+      return json({ post });
+    }
     if (pathname === "/admin/posts/1" || pathname === "/posts/asset-test") {
       postReads++;
       return json({ post: posts[0], prevPost: null, nextPost: null });
@@ -184,6 +204,13 @@ function mockApi() {
     assets,
     posts,
     failedImageGets,
+    pauseNextUpload() {
+      let release!: () => void;
+      nextUploadGate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return release;
+    },
     get postReads() {
       return postReads;
     },
@@ -279,22 +306,38 @@ test("failed second batch retries only missing uploads, with saved images decode
       )
       .toEqual(firstUrls);
     await expectDecoded(previewImages, 7);
-    await page
-      .locator("form")
-      .getByRole("button", { name: "발행", exact: true })
-      .last()
-      .click();
-    await page
-      .getByRole("dialog", { name: "게시글 발행 확인" })
-      .getByRole("button", { name: "발행", exact: true })
-      .click();
+    const releaseUpload = api.pauseNextUpload();
+    try {
+      const editor = page.locator(".cm-content");
+      const contentBeforeSave = await editor.innerText();
+      await page.getByRole("button", { name: "저장", exact: true }).click();
+      await expect.poll(() => api.calls.length).toBe(3);
+      await expect(page.locator("form")).toHaveAttribute("inert", "");
+      expect(api.posts).toHaveLength(0);
+      // The editor cannot receive focus or key input while the successful retry is in flight.
+      await editor.evaluate((element: HTMLElement) => element.focus());
+      await expect(editor).not.toBeFocused();
+      await page.keyboard.insertText("unsubmitted edit");
+      expect(await editor.innerText()).toBe(contentBeforeSave);
+      await expect(
+        page
+          .getByRole("button", { name: "이미지 삽입", exact: true })
+          .click({ timeout: 1000 }),
+      ).rejects.toThrow(/Timeout/);
+      await expect(
+        page.getByRole("dialog", { name: "이미지 삽입" }),
+      ).toHaveCount(0);
+    } finally {
+      releaseUpload();
+    }
     await expect.poll(() => api.posts.length).toBe(1);
     await expect(page).toHaveURL(/\/manage\/posts$/);
     expect(api.calls.map((batch) => batch.length)).toEqual([5, 2, 2]);
     expect(api.calls[1]).toEqual(api.calls[2]);
     const saved = api.posts[0];
     const savedContentMd = saved.contentMd;
-    expect(saved.status).toBe("published");
+    expect(saved.status).toBe("draft");
+    expect(saved.contentMd).not.toContain("unsubmitted edit");
     const urls = files("editor", 7).map((file) => `/uploads/${file.name}`);
     expect(
       [...saved.contentMd.matchAll(/\]\(([^)]+)\)/g)].map((match) => match[1]),
@@ -306,6 +349,19 @@ test("failed second batch retries only missing uploads, with saved images decode
         elements.map((image) => image.src),
       ),
     ).toEqual(urls.map((url) => `${imageOrigin}${url}`));
+    // Publish the saved draft through the existing edit flow without re-uploading any image.
+    await page
+      .locator("form")
+      .getByRole("button", { name: "발행", exact: true })
+      .last()
+      .click();
+    await page
+      .getByRole("dialog", { name: "게시글 발행 확인" })
+      .getByRole("button", { name: "발행", exact: true })
+      .click();
+    await expect.poll(() => api.posts[0].status).toBe("published");
+    await expect(page).toHaveURL(/\/manage\/posts$/);
+    expect(api.calls.map((batch) => batch.length)).toEqual([5, 2, 2]);
     await page.goto("/posts/asset-test");
     await expectDecoded(previewImages, 7);
     expect(api.postReads).toBeGreaterThanOrEqual(2);
