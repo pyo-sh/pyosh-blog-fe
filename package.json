@@ -11,6 +11,7 @@
     "lint": "eslint src",
     "compile:types": "tsc --noEmit",
     "test:markdown": "tsx --test tests/markdown.test.ts",
+    "test:post-summary": "pnpm build && tsx --tsconfig tests/tsconfig.json --test tests/post-summary.test.ts",
     "storybook": "storybook dev -p 6006"
   },
   "dependencies": {
@@ -74,6 +75,7 @@
     "eslint-plugin-import": "^2.32.0",
     "eslint-plugin-prettier": "^5.5.5",
     "globals": "^15.0.0",
+    "linkedom": "^0.18.15",
     "msw": "^2.12.14",
     "msw-storybook-addon": "^2.0.6",
     "postcss": "^8.5.6",
