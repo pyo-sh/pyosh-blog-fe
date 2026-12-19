@@ -36,7 +36,6 @@ import {
   mapPostToFormValues,
   type PostFormValues,
 } from "../lib/post-form-values";
-import { attachScrollSync } from "../lib/scroll-sync";
 import type { EditorView } from "@codemirror/view";
 import { AssetPickerModal } from "@entities/asset";
 import { type Asset } from "@entities/asset";
@@ -347,7 +346,6 @@ export function PostForm({
   const [pendingImages, setPendingImages] = useState<Map<string, PendingImage>>(
     () => new Map(),
   );
-  const previewRef = useRef<HTMLDivElement | null>(null);
   const pendingImagesRef = useRef(pendingImages);
   const removedPendingImagesRef = useRef<Map<string, PendingImage>>(new Map());
   const removedPendingImageTimersRef = useRef<Map<string, number>>(new Map());
@@ -469,18 +467,6 @@ export function PostForm({
       });
     };
   }, []);
-
-  useEffect(() => {
-    if (!editorView || !previewRef.current || !isDesktopPreview) {
-      return;
-    }
-
-    if (activeTab !== "all" && activeTab !== "editor-split") {
-      return;
-    }
-
-    return attachScrollSync(editorView, previewRef.current);
-  }, [activeTab, editorView, isDesktopPreview]);
 
   const categoriesQuery = useQuery({
     queryKey: adminCategoryKeys.tree(),
@@ -1186,7 +1172,8 @@ export function PostForm({
                   <div className="h-full min-h-0 min-w-0 border-l border-border-3 bg-background-1">
                     <MarkdownPreview
                       value={previewContent}
-                      containerRef={previewRef}
+                      editorView={editorView}
+                      sourceValue={values.contentMd}
                       className="h-full min-h-0 rounded-none border-0"
                       headerTitle="미리보기"
                     />

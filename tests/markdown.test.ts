@@ -37,3 +37,40 @@ test("each GFM table gets its own scroll wrapper", async () => {
   );
   assert.match(html, /<\/table><\/div>\s*<p>본문<\/p>/);
 });
+
+test("preview source lines survive tables and highlighted code without changing public output", async () => {
+  const markdown = [
+    "# A",
+    "",
+    "![image](/example.png)",
+    "",
+    "A paragraph",
+    "",
+    "| heading |",
+    "| --- |",
+    "| value |",
+    "",
+    "```js",
+    "const n = 1;",
+    "```",
+    "",
+    "## B",
+  ].join("\n");
+  const html = await renderMarkdown(markdown, { includeSourceLines: true });
+  assert.match(html, /<h1[^>]*data-source-line="1"/);
+  assert.match(html, /<p data-source-line="3">/);
+  assert.match(html, /<p data-source-line="5">/);
+  assert.match(
+    html,
+    /<div class="markdown-table-scroll" data-source-line="7">/,
+  );
+  assert.match(html, /<pre[^>]*data-source-line="11"/);
+  assert.match(html, /<h2[^>]*data-source-line="15"/);
+  assert.doesNotMatch(await renderMarkdown(markdown), /data-source-line/);
+  assert.match(
+    await renderMarkdown("no headings\n\nsecond paragraph", {
+      includeSourceLines: true,
+    }),
+    /<p data-source-line="3">/,
+  );
+});

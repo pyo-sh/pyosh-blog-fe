@@ -8,7 +8,7 @@ self.onmessage = async (event: MessageEvent<{ id: number; value: string }>) => {
   const { id, value } = event.data;
 
   try {
-    const html = await renderMarkdown(value);
+    const html = await renderMarkdown(value, { includeSourceLines: true });
 
     self.postMessage({ id, html });
   } catch {
