@@ -150,10 +150,11 @@ export async function uploadPendingImages(
         batch.map((image) => image.file),
       );
 
-      if (
-        uploadedAssets.length !== batch.length ||
-        uploadedAssets.some((asset) => !asset?.url)
-      ) {
+      const urls = uploadedAssets.map((asset) =>
+        typeof asset?.url === "string" ? toCanonicalAssetUrl(asset.url) : "",
+      );
+
+      if (urls.length !== batch.length || urls.some((url) => !url)) {
         throw new Error("업로드 응답이 올바르지 않습니다.");
       }
 
@@ -161,7 +162,7 @@ export async function uploadPendingImages(
         batchImages.set(image.id, {
           ...image,
           status: "uploaded",
-          uploadedUrl: toCanonicalAssetUrl(uploadedAssets[index].url),
+          uploadedUrl: urls[index],
           errorMessage: undefined,
         });
       });

@@ -21,7 +21,10 @@ const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>';
 const originalFetch = globalThis.fetch;
 const originalXHR = globalThis.XMLHttpRequest;
 
-function mockApi(failBatch?: number) {
+function mockApi({
+  failBatch,
+  malformedBatch,
+}: { failBatch?: number; malformedBatch?: number } = {}) {
   const calls: string[][] = [];
   const metadata: unknown[] = [];
   const assets: { id: number; url: string }[] = [];
@@ -78,7 +81,14 @@ function mockApi(failBatch?: number) {
         }));
         assets.push(...uploaded);
         this.status = 201;
-        this.responseText = JSON.stringify({ assets: uploaded });
+        this.responseText = JSON.stringify({
+          assets:
+            calls.length === malformedBatch
+              ? uploaded.map((asset, index) =>
+                  index === 0 ? { ...asset, url: "   " } : asset,
+                )
+              : uploaded,
+        });
       }
       queueMicrotask(() => {
         this.upload.onprogress?.({
@@ -151,7 +161,7 @@ for (const [count, sizes] of [
 }
 
 test("second batch failure preserves successful URLs and retry uploads only remaining files", async () => {
-  const api = mockApi(2);
+  const api = mockApi({ failBatch: 2 });
   const { images, content, pending } = pendingFiles(7);
   let current = pending;
   const statusHistory: (typeof pending)[] = [];
@@ -272,4 +282,29 @@ test("titled duplicate and title-only image references retain their titles", asy
       `![paren](/uploads/${second.file.name} (caption))`,
     ].join("\n\n"),
   );
+});
+
+test("a blank canonical URL rejects the batch without marking it uploaded", async () => {
+  const api = mockApi({ malformedBatch: 2 });
+  const { images, content, pending } = pendingFiles(7);
+  let current = pending;
+  await assert.rejects(
+    uploadPendingImages(content, current, (next) => {
+      current = next;
+    }),
+    /업로드 응답이 올바르지 않습니다/,
+  );
+  assert.deepEqual(
+    api.calls.map((batch) => batch.length),
+    [5, 2],
+  );
+  assert.ok(
+    images
+      .slice(0, 5)
+      .every((image) => current.get(image.id)?.status === "uploaded"),
+  );
+  for (const image of images.slice(5)) {
+    assert.equal(current.get(image.id)?.status, "error");
+    assert.equal(current.get(image.id)?.uploadedUrl, undefined);
+  }
 });

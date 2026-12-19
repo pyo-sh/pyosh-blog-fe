@@ -293,6 +293,7 @@ test("failed second batch retries only missing uploads, with saved images decode
     expect(api.calls.map((batch) => batch.length)).toEqual([5, 2, 2]);
     expect(api.calls[1]).toEqual(api.calls[2]);
     const saved = api.posts[0];
+    const savedContentMd = saved.contentMd;
     expect(saved.status).toBe("published");
     const urls = files("editor", 7).map((file) => `/uploads/${file.name}`);
     expect(
@@ -337,7 +338,7 @@ test("failed second batch retries only missing uploads, with saved images decode
     } finally {
       await freshContext.close();
     }
-    expect(api.posts[0].contentMd).toBe(saved.contentMd);
+    expect(api.posts[0].contentMd).toBe(savedContentMd);
     expect(api.calls.map((batch) => batch.length)).toEqual([5, 2, 2]);
     api.setMissingImage();
     await page.reload();
