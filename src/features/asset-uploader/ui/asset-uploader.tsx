@@ -13,6 +13,7 @@ import { AssetToolbar } from "./asset-toolbar";
 import { DeleteAssetsModal } from "./delete-assets-modal";
 import { type PendingUploadFile, UploadZone } from "./upload-zone";
 import {
+  MAX_ASSET_UPLOAD_FILES,
   adminAssetKeys,
   buildAssetMarkdown,
   createAssetCategory,
@@ -34,7 +35,6 @@ import { toCanonicalAssetUrl } from "@shared/lib/asset-url";
 import { getErrorMessage } from "@shared/lib/get-error-message";
 
 const PAGE_SIZE = 18;
-const MAX_FILES = 5;
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const ACCEPTED_TYPES = new Set([
   "image/jpeg",
@@ -407,9 +407,9 @@ export function AssetUploader() {
       const next = [...current];
 
       for (const file of incoming) {
-        if (next.length >= MAX_FILES) {
+        if (next.length >= MAX_ASSET_UPLOAD_FILES) {
           toast.error(
-            `최대 ${MAX_FILES}개까지 업로드 대기열에 담을 수 있습니다.`,
+            `최대 ${MAX_ASSET_UPLOAD_FILES}개까지 업로드 대기열에 담을 수 있습니다.`,
           );
           break;
         }

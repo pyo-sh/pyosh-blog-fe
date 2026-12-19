@@ -1,4 +1,4 @@
-const PUBLIC_API_URL = normalizeApiUrl(process.env.NEXT_PUBLIC_API_URL?.trim());
+import { PUBLIC_API_URL } from "../config/public-api-url";
 
 export function normalizeAssetUrl(url: string): string {
   const trimmedUrl = url.trim();
@@ -47,12 +47,4 @@ export function toCanonicalAssetUrl(url: string): string {
   }
 
   return trimmedUrl;
-}
-
-function normalizeApiUrl(url: string | undefined): string {
-  if (!url) {
-    return "";
-  }
-
-  return url.endsWith("/") ? url.slice(0, -1) : url;
 }

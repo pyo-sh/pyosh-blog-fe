@@ -477,8 +477,33 @@ export function PostForm({
     mutationFn: async (nextValues: PostFormValues) => {
       const uploaded = await uploadPendingImages(
         nextValues.contentMd,
-        pendingImages,
-        setPendingImages,
+        pendingImagesRef.current,
+        (updatedImages) => {
+          setPendingImages((current) => {
+            const next = new Map(current);
+
+            updatedImages.forEach((updated, id) => {
+              const active = current.get(id);
+              const removed = removedPendingImagesRef.current.get(id);
+              const uploadStatus = {
+                status: updated.status,
+                uploadedUrl: updated.uploadedUrl,
+                errorMessage: updated.errorMessage,
+              };
+
+              if (active) {
+                next.set(id, { ...active, ...uploadStatus });
+              } else if (removed) {
+                removedPendingImagesRef.current.set(id, {
+                  ...removed,
+                  ...uploadStatus,
+                });
+              }
+            });
+
+            return next;
+          });
+        },
       );
       const payload = buildPayload({
         ...nextValues,
@@ -652,6 +677,10 @@ export function PostForm({
   }
 
   function submitWithIntent(intent: SubmitIntent) {
+    if (mutation.isPending) {
+      return;
+    }
+
     const nextStatus =
       intent === "publish"
         ? "published"

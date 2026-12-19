@@ -9,6 +9,7 @@ export type {
 } from "./model";
 export { adminAssetKeys } from "./query-keys";
 export {
+  MAX_ASSET_UPLOAD_FILES,
   createAssetCategory,
   deleteAsset,
   deleteAssetCategory,

@@ -1,8 +1,7 @@
 import { handleManageAuthBoundaryFailure } from "./session-cleanup";
 import { ApiResponseError, type ApiError } from "./types";
+import { PUBLIC_API_URL } from "@shared/config/public-api-url";
 
-const PUBLIC_API_URL =
-  process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:5500";
 const INTERNAL_API_URL = process.env.API_URL ?? PUBLIC_API_URL;
 
 interface NextFetchConfig {

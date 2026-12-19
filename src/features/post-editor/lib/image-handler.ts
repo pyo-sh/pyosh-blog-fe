@@ -1,4 +1,5 @@
-import { uploadAssets } from "@entities/asset";
+import { MAX_ASSET_UPLOAD_FILES, uploadAssets } from "@entities/asset";
+import { toCanonicalAssetUrl } from "@shared/lib/asset-url";
 
 export const MAX_PENDING_IMAGE_SIZE = 10 * 1024 * 1024;
 export const ACCEPTED_PENDING_IMAGE_TYPES = new Set([
@@ -134,78 +135,68 @@ export async function uploadPendingImages(
 
   const uploads = targets.filter((image) => image.status !== "uploaded");
 
-  if (uploads.length === 0) {
-    let nextContent = contentMd;
+  let nextImages = pendingImages;
 
-    for (const image of targets) {
-      if (!image.uploadedUrl) {
-        continue;
-      }
+  for (
+    let offset = 0;
+    offset < uploads.length;
+    offset += MAX_ASSET_UPLOAD_FILES
+  ) {
+    const batch = uploads.slice(offset, offset + MAX_ASSET_UPLOAD_FILES);
+    const batchImages = new Map(nextImages);
 
-      nextContent = nextContent.replaceAll(
-        `${PENDING_IMAGE_PREFIX}${image.id}`,
-        image.uploadedUrl,
+    try {
+      const uploadedAssets = await uploadAssets(
+        batch.map((image) => image.file),
       );
-    }
 
-    return { contentMd: nextContent, pendingImages };
-  }
-
-  try {
-    const uploadedAssets = await uploadAssets(
-      uploads.map((image) => image.file),
-    );
-    const nextImages = new Map(pendingImages);
-
-    uploads.forEach((image, index) => {
-      const asset = uploadedAssets[index];
-
-      if (!asset) {
+      if (
+        uploadedAssets.length !== batch.length ||
+        uploadedAssets.some((asset) => !asset?.url)
+      ) {
         throw new Error("업로드 응답이 올바르지 않습니다.");
       }
 
-      nextImages.set(image.id, {
-        ...image,
-        status: "uploaded",
-        uploadedUrl: asset.url,
-        errorMessage: undefined,
+      batch.forEach((image, index) => {
+        batchImages.set(image.id, {
+          ...image,
+          status: "uploaded",
+          uploadedUrl: toCanonicalAssetUrl(uploadedAssets[index].url),
+          errorMessage: undefined,
+        });
       });
-    });
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "이미지 업로드에 실패했습니다.";
 
-    onStatusChange?.(nextImages);
+      batch.forEach((image) => {
+        batchImages.set(image.id, {
+          ...image,
+          status: "error",
+          errorMessage: message,
+        });
+      });
 
-    let nextContent = contentMd;
-
-    for (const image of targets) {
-      const resolved = nextImages.get(image.id);
-
-      if (!resolved?.uploadedUrl) {
-        continue;
-      }
-
-      nextContent = nextContent.replaceAll(
-        `${PENDING_IMAGE_PREFIX}${image.id}`,
-        resolved.uploadedUrl,
-      );
+      onStatusChange?.(batchImages);
+      throw error;
     }
 
-    return { contentMd: nextContent, pendingImages: nextImages };
-  } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "이미지 업로드에 실패했습니다.";
-    const nextImages = new Map(pendingImages);
-
-    uploads.forEach((image) => {
-      nextImages.set(image.id, {
-        ...image,
-        status: "error",
-        errorMessage: message,
-      });
-    });
-
+    nextImages = batchImages;
     onStatusChange?.(nextImages);
-    throw error;
   }
+
+  const nextContent = contentMd.replace(
+    PENDING_IMAGE_PATTERN,
+    (match, alt: string, id: string) => {
+      const url = nextImages.get(id)?.uploadedUrl;
+
+      return url ? `![${alt}](${url})` : match;
+    },
+  );
+
+  return { contentMd: nextContent, pendingImages: nextImages };
 }
 
 function normalizeAltText(filename: string): string {

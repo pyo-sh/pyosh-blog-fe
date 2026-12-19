@@ -16,9 +16,10 @@ import {
   getCsrfToken,
   handleManageAuthBoundaryFailure,
 } from "@shared/api";
+import { PUBLIC_API_URL } from "@shared/config/public-api-url";
 import { normalizeAssetUrl } from "@shared/lib/asset-url";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:5500";
+export const MAX_ASSET_UPLOAD_FILES = 5;
 
 export async function fetchAssets(
   pageOrParams: number | AssetListParams = 1,
@@ -103,7 +104,7 @@ export async function uploadAssets(
       reject(new Error("업로드 중 네트워크 오류가 발생했습니다."));
     };
 
-    xhr.open("POST", `${API_URL}/assets/upload`);
+    xhr.open("POST", `${PUBLIC_API_URL}/assets/upload`);
     xhr.withCredentials = true;
     xhr.setRequestHeader("x-csrf-token", csrfToken);
     xhr.send(formData);
