@@ -8,7 +8,7 @@ import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
 import { unified } from "unified";
-import { visit } from "unist-util-visit";
+import { SKIP, visit } from "unist-util-visit";
 import { normalizeAssetUrl } from "./asset-url";
 import type { RehypeShikiOptions } from "@shikijs/rehype";
 import type { Element, Root } from "hast";
@@ -69,6 +69,26 @@ function rehypeNormalizeAssetImages() {
   };
 }
 
+// Wrap sanitized tables so horizontal scrolling does not change table layout.
+function rehypeScrollableTables() {
+  return (tree: Root) => {
+    visit(tree, "element", (node, index, parent) => {
+      if (node.tagName !== "table" || index === undefined || !parent) {
+        return;
+      }
+
+      parent.children[index] = {
+        type: "element",
+        tagName: "div",
+        properties: { className: ["markdown-table-scroll"] },
+        children: [node],
+      };
+
+      return SKIP;
+    });
+  };
+}
+
 // Allow shiki's inline style attributes and GFM elements
 const sanitizeSchema = {
   ...defaultSchema,
@@ -115,6 +135,7 @@ const plainProcessor = unified()
   .use(rehypeLazyImages)
   .use(rehypeSlug, { prefix: HEADING_ID_PREFIX })
   .use(rehypeSanitize, sanitizeSchema)
+  .use(rehypeScrollableTables)
   .use(rehypeStringify)
   .freeze();
 
@@ -149,6 +170,7 @@ async function getHighlightedProcessor(): Promise<MarkdownProcessor> {
         .use(rehypeLazyImages)
         .use(rehypeSlug, { prefix: HEADING_ID_PREFIX })
         .use(rehypeSanitize, sanitizeSchema)
+        .use(rehypeScrollableTables)
         .use(rehypeStringify)
         .freeze() as MarkdownProcessor,
   );
