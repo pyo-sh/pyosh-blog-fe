@@ -47,7 +47,7 @@ function OverviewCategoryItem({
     isRoot ? "text-[1.125rem] font-bold" : "text-sm font-medium",
   );
   const countContent =
-    postCount !== undefined ? (
+    postCount !== undefined && postCount > 0 ? (
       <span className="w-full shrink-0 text-right text-[0.6875rem] leading-none font-medium tabular-nums text-text-4">
         {formatNumber(postCount)}
       </span>
