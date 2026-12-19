@@ -26,7 +26,7 @@ export interface PendingImage {
 export const PENDING_IMAGE_PREFIX = "pending-upload:";
 
 const PENDING_IMAGE_PATTERN =
-  /!\[((?:\\.|[^\]])*)\]\(pending-upload:([a-f0-9-]+)\)/g;
+  /(!\[(?:\\.|[^\]])*\]\(\s*)pending-upload:([a-f0-9-]+)((?:\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^)\\])*\)))?\s*\))/g;
 
 export function getPendingImageMarkdown(alt: string, id: string): string {
   return `![${alt}](${PENDING_IMAGE_PREFIX}${id})`;
@@ -35,7 +35,7 @@ export function getPendingImageMarkdown(alt: string, id: string): string {
 export function getPendingImageIds(contentMd: string): string[] {
   const ids: string[] = [];
 
-  contentMd.replace(PENDING_IMAGE_PATTERN, (_match, _alt, id: string) => {
+  contentMd.replace(PENDING_IMAGE_PATTERN, (_match, _prefix, id: string) => {
     ids.push(id);
 
     return "";
@@ -75,7 +75,7 @@ export function resolvePreviewContent(
 ): string {
   return contentMd.replace(
     PENDING_IMAGE_PATTERN,
-    (match, alt: string, id: string) => {
+    (match, prefix: string, id: string, suffix: string) => {
       const pending = pendingImages.get(id);
 
       if (!pending) {
@@ -84,7 +84,7 @@ export function resolvePreviewContent(
 
       const source = pending.uploadedUrl ?? pending.blobUrl;
 
-      return `![${alt}](${source})`;
+      return `${prefix}${source}${suffix}`;
     },
   );
 }
@@ -187,14 +187,18 @@ export async function uploadPendingImages(
     onStatusChange?.(nextImages);
   }
 
-  const nextContent = contentMd.replace(
-    PENDING_IMAGE_PATTERN,
-    (match, alt: string, id: string) => {
-      const url = nextImages.get(id)?.uploadedUrl;
+  let nextContent = contentMd;
 
-      return url ? `![${alt}](${url})` : match;
-    },
-  );
+  for (const image of targets) {
+    const url = nextImages.get(image.id)?.uploadedUrl;
+
+    if (url) {
+      nextContent = nextContent.replaceAll(
+        `${PENDING_IMAGE_PREFIX}${image.id}`,
+        () => url,
+      );
+    }
+  }
 
   return { contentMd: nextContent, pendingImages: nextImages };
 }

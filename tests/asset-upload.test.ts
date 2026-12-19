@@ -240,3 +240,36 @@ test("asset-page upload keeps metadata, progress and canonical URLs", async () =
     assert.equal(toCanonicalAssetUrl(normalizeAssetUrl(asset.url)), asset.url);
   }
 });
+
+test("titled duplicate and title-only image references retain their titles", async () => {
+  const api = mockApi();
+  const { images, pending } = pendingFiles(2);
+  const [first, second] = images;
+  const content = [
+    getPendingImageMarkdown(first.alt, first.id),
+    `![copy](pending-upload:${first.id} "caption")`,
+    `![single](pending-upload:${second.id} 'another caption')`,
+    `![paren](pending-upload:${second.id} (caption))`,
+  ].join("\n\n");
+  const preview = await renderMarkdown(resolvePreviewContent(content, pending));
+  assert.deepEqual(imageSources(preview), [
+    first.blobUrl,
+    first.blobUrl,
+    second.blobUrl,
+    second.blobUrl,
+  ]);
+  assert.match(preview, /title="caption"/);
+  assert.match(preview, /title="another caption"/);
+
+  const result = await uploadPendingImages(content, pending);
+  assert.deepEqual(api.calls, [[first.file.name, second.file.name]]);
+  assert.equal(
+    result.contentMd,
+    [
+      `![${first.alt}](/uploads/${first.file.name})`,
+      `![copy](/uploads/${first.file.name} "caption")`,
+      `![single](/uploads/${second.file.name} 'another caption')`,
+      `![paren](/uploads/${second.file.name} (caption))`,
+    ].join("\n\n"),
+  );
+});
