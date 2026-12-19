@@ -263,9 +263,9 @@ export default async function PostDetailPage({ params }: PostDetailPageProps) {
               {post.title}
             </h1>
 
-            {post.description?.trim() ? (
+            {post.summary?.trim() ? (
               <p className="mt-4 break-keep text-body-base leading-[1.75] text-text-3">
-                {post.description}
+                {post.summary}
               </p>
             ) : null}
 
