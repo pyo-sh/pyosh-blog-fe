@@ -47,7 +47,7 @@ function SidebarCategoryItem({
   const controlSlotClassName =
     "flex h-6 w-6 shrink-0 items-center justify-center";
   const countContent =
-    postCount !== undefined ? (
+    postCount !== undefined && postCount > 0 ? (
       <span className="w-full shrink-0 text-right text-[0.6875rem] leading-none font-medium tabular-nums text-text-4">
         {formatNumber(postCount)}
       </span>
