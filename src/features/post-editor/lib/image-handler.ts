@@ -1,3 +1,8 @@
+import {
+  getPendingImageDestinations,
+  PENDING_IMAGE_PREFIX,
+  replacePendingImageDestinations,
+} from "./pending-image-destinations";
 import { MAX_ASSET_UPLOAD_FILES, uploadAssets } from "@entities/asset";
 import { toCanonicalAssetUrl } from "@shared/lib/asset-url";
 
@@ -23,25 +28,16 @@ export interface PendingImage {
   errorMessage?: string;
 }
 
-export const PENDING_IMAGE_PREFIX = "pending-upload:";
-
-const PENDING_IMAGE_PATTERN =
-  /(!\[(?:\\.|[^\]])*\]\(\s*)pending-upload:([a-f0-9-]+)((?:\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^)\\])*\)))?\s*\))/g;
+export { PENDING_IMAGE_PREFIX };
 
 export function getPendingImageMarkdown(alt: string, id: string): string {
   return `![${alt}](${PENDING_IMAGE_PREFIX}${id})`;
 }
 
 export function getPendingImageIds(contentMd: string): string[] {
-  const ids: string[] = [];
-
-  contentMd.replace(PENDING_IMAGE_PATTERN, (_match, _prefix, id: string) => {
-    ids.push(id);
-
-    return "";
-  });
-
-  return ids;
+  return getPendingImageDestinations(contentMd).map(
+    (destination) => destination.id,
+  );
 }
 
 export function validatePendingImageFile(file: File): string | null {
@@ -73,20 +69,11 @@ export function resolvePreviewContent(
   contentMd: string,
   pendingImages: Map<string, PendingImage>,
 ): string {
-  return contentMd.replace(
-    PENDING_IMAGE_PATTERN,
-    (match, prefix: string, id: string, suffix: string) => {
-      const pending = pendingImages.get(id);
+  return replacePendingImageDestinations(contentMd, (id) => {
+    const pending = pendingImages.get(id);
 
-      if (!pending) {
-        return match;
-      }
-
-      const source = pending.uploadedUrl ?? pending.blobUrl;
-
-      return `${prefix}${source}${suffix}`;
-    },
-  );
+    return pending?.uploadedUrl ?? pending?.blobUrl;
+  });
 }
 
 export function syncPendingImagesWithContent(
@@ -188,13 +175,9 @@ export async function uploadPendingImages(
     onStatusChange?.(nextImages);
   }
 
-  const nextContent = contentMd.replace(
-    PENDING_IMAGE_PATTERN,
-    (match, prefix: string, id: string, suffix: string) => {
-      const url = nextImages.get(id)?.uploadedUrl;
-
-      return url ? `${prefix}${url}${suffix}` : match;
-    },
+  const nextContent = replacePendingImageDestinations(
+    contentMd,
+    (id) => nextImages.get(id)?.uploadedUrl,
   );
 
   return { contentMd: nextContent, pendingImages: nextImages };

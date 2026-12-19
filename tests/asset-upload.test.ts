@@ -321,3 +321,60 @@ test("pending tokens in prose, image alt text and titles remain literal", async 
     `Literal ${token}\n\n![${token}](/uploads/${image.file.name} "${token}")`,
   );
 });
+
+test("angle-bracket destinations, balanced alt labels and image references resolve without changing other Markdown", async () => {
+  const api = mockApi();
+  const { images, pending } = pendingFiles(2);
+  const [first, second] = images;
+  const token = `pending-upload:${first.id}`;
+  const secondToken = `pending-upload:${second.id}`;
+  const content = [
+    `![original](${token})`,
+    `![copy](<${token}> "caption")`,
+    `![balanced [alt [nested]]](<${token}>)`,
+    `![reference][photo]`,
+    `![photo][]`,
+    `![photo]`,
+    `[photo]: <${secondToken}> "reference title"`,
+    `\`![code](${token})\``,
+    `[ordinary link](${token})`,
+    `![outer ![nested image](${secondToken})](<${token}>)`,
+  ].join("\n\n");
+  const preview = await renderMarkdown(resolvePreviewContent(content, pending));
+  assert.deepEqual(imageSources(preview), [
+    first.blobUrl,
+    first.blobUrl,
+    first.blobUrl,
+    second.blobUrl,
+    second.blobUrl,
+    second.blobUrl,
+    first.blobUrl,
+  ]);
+  const result = await uploadPendingImages(content, pending);
+  assert.deepEqual(api.calls, [[first.file.name, second.file.name]]);
+  assert.equal(
+    result.contentMd,
+    [
+      `![original](/uploads/${first.file.name})`,
+      `![copy](</uploads/${first.file.name}> "caption")`,
+      `![balanced [alt [nested]]](</uploads/${first.file.name}>)`,
+      `![reference][photo]`,
+      `![photo][]`,
+      `![photo]`,
+      `[photo]: </uploads/${second.file.name}> "reference title"`,
+      `\`![code](${token})\``,
+      `[ordinary link](${token})`,
+      `![outer ![nested image](${secondToken})](</uploads/${first.file.name}>)`,
+    ].join("\n\n"),
+  );
+});
+
+test("entity-encoded destinations are recognized without a literal pending prefix", async () => {
+  const api = mockApi();
+  const { images, pending } = pendingFiles(1);
+  const [image] = images;
+  const content = `![encoded](&#112;ending&#45;upload&colon;${image.id})`;
+  const result = await uploadPendingImages(content, pending);
+  assert.deepEqual(api.calls, [[image.file.name]]);
+  assert.equal(result.contentMd, `![encoded](/uploads/${image.file.name})`);
+});
