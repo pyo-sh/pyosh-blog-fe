@@ -27,6 +27,7 @@ import {
 } from "@codemirror/view";
 import { MarkdownToolbar } from "./markdown-toolbar";
 import { markdownKeymap } from "../lib/markdown-commands";
+import { scrollSyncGeometryListener } from "../lib/scroll-sync";
 import { cn } from "@shared/lib/style-utils";
 
 const editorTheme = EditorView.theme({
@@ -181,6 +182,7 @@ export function MarkdownEditor({
         ...markdownKeymap,
       ]),
       EditorView.lineWrapping,
+      scrollSyncGeometryListener,
       search(),
       editorTheme,
       placeholderCompartmentRef.current.of(

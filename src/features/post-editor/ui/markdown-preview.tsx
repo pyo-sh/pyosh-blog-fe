@@ -1,66 +1,55 @@
 "use client";
 
 import type { RefObject } from "react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { attachScrollSync } from "../lib/scroll-sync";
+import type { EditorView } from "@codemirror/view";
 import { cn } from "@shared/lib/style-utils";
 
 interface MarkdownPreviewProps {
   value: string;
+  sourceValue?: string;
+  editorView?: EditorView | null;
   containerRef?: RefObject<HTMLDivElement>;
   className?: string;
   headerTitle?: string;
   showHeader?: boolean;
 }
 
+interface RenderedPreview {
+  value: string;
+  sourceValue: string;
+  html: string;
+}
+
 export function MarkdownPreview({
   value,
+  sourceValue = value,
+  editorView,
   containerRef,
   className,
   headerTitle = "Preview",
   showHeader = true,
 }: MarkdownPreviewProps) {
-  const [html, setHtml] = useState("");
+  const [rendered, setRendered] = useState<RenderedPreview | null>(null);
   const [isRendering, setIsRendering] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const workerRef = useRef<Worker | null>(null);
   const requestIdRef = useRef(0);
-  const latestValueRef = useRef(value);
-  const lastRequestedValueRef = useRef<string | null>(null);
+  const latestInputRef = useRef({ value, sourceValue });
+  const internalContainerRef = useRef<HTMLDivElement>(null);
+  const scrollRef = containerRef ?? internalContainerRef;
+  const syncRef = useRef<ReturnType<typeof attachScrollSync> | null>(null);
 
-  useEffect(() => {
-    latestValueRef.current = value;
-  }, [value]);
+  useLayoutEffect(() => {
+    latestInputRef.current = { value, sourceValue };
+  }, [value, sourceValue]);
 
   useEffect(() => {
     const worker = new Worker(
       new URL("./markdown-preview.worker.ts", import.meta.url),
     );
-
-    worker.onmessage = (
-      event: MessageEvent<{ id: number; html?: string; error?: string }>,
-    ) => {
-      if (event.data.id !== requestIdRef.current) {
-        return;
-      }
-
-      if (event.data.error) {
-        setError(event.data.error);
-      } else {
-        setHtml(event.data.html ?? "");
-        setError(null);
-      }
-
-      setIsRendering(false);
-    };
-
     workerRef.current = worker;
-    setIsRendering(true);
-    requestIdRef.current = 1;
-    lastRequestedValueRef.current = latestValueRef.current;
-    worker.postMessage({
-      id: requestIdRef.current,
-      value: latestValueRef.current,
-    });
 
     return () => {
       worker.terminate();
@@ -69,27 +58,60 @@ export function MarkdownPreview({
   }, []);
 
   useEffect(() => {
-    if (workerRef.current === null) {
-      return;
-    }
+    const worker = workerRef.current;
+    if (!worker) return;
 
-    if (lastRequestedValueRef.current === value) {
-      return;
-    }
-
+    const id = ++requestIdRef.current;
     setIsRendering(true);
+    worker.onmessage = (
+      event: MessageEvent<{ id: number; html?: string; error?: string }>,
+    ) => {
+      const latest = latestInputRef.current;
+      if (
+        event.data.id !== id ||
+        id !== requestIdRef.current ||
+        latest.value !== value ||
+        latest.sourceValue !== sourceValue
+      )
+        return;
 
-    const timeoutId = window.setTimeout(() => {
-      const requestId = requestIdRef.current + 1;
-      requestIdRef.current = requestId;
-      lastRequestedValueRef.current = value;
-      workerRef.current?.postMessage({ id: requestId, value });
-    }, 120);
+      if (event.data.error) {
+        setError(event.data.error);
+      } else {
+        setRendered({ value, sourceValue, html: event.data.html ?? "" });
+        setError(null);
+      }
+      setIsRendering(false);
+    };
+
+    const timeoutId = window.setTimeout(
+      () => {
+        worker.postMessage({ id, value });
+      },
+      id === 1 ? 0 : 120,
+    );
+
+    return () => window.clearTimeout(timeoutId);
+  }, [value, sourceValue]);
+
+  useLayoutEffect(() => {
+    if (!editorView || !scrollRef.current) return;
+    const sync = attachScrollSync(editorView, scrollRef.current);
+    syncRef.current = sync;
 
     return () => {
-      window.clearTimeout(timeoutId);
+      sync.dispose();
+      syncRef.current = null;
     };
-  }, [value]);
+  }, [editorView, scrollRef]);
+
+  useLayoutEffect(() => {
+    const current =
+      !error &&
+      rendered?.value === value &&
+      rendered.sourceValue === sourceValue;
+    syncRef.current?.setSource(current ? sourceValue : null);
+  }, [editorView, scrollRef, rendered, error, value, sourceValue]);
 
   return (
     <div
@@ -105,16 +127,22 @@ export function MarkdownPreview({
         </div>
       ) : null}
 
-      {error ? (
-        <div className="p-6 text-sm text-negative-1">{error}</div>
-      ) : (
-        <div ref={containerRef} className="min-h-0 flex-1 overflow-y-auto">
+      <div
+        ref={scrollRef}
+        className={cn(
+          "min-h-0 flex-1 overflow-y-auto",
+          editorView && "[overflow-anchor:none]",
+        )}
+      >
+        {error ? (
+          <div className="p-6 text-sm text-negative-1">{error}</div>
+        ) : (
           <div
             className="markdown-content post-markdown prose max-w-none break-keep px-6 py-5"
-            dangerouslySetInnerHTML={{ __html: html }}
+            dangerouslySetInnerHTML={{ __html: rendered?.html ?? "" }}
           />
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

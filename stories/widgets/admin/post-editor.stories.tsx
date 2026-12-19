@@ -25,7 +25,8 @@ export const Edit: Story = {
     postId: 1,
     initialValues: {
       title: "Next.js App Router 완전 가이드",
-      contentMd: "# Next.js App Router\n\nApp Router는 React Server Components를 기반으로 합니다.",
+      contentMd:
+        "# Next.js App Router\n\nApp Router는 React Server Components를 기반으로 합니다.",
       categoryId: 1,
       visibility: "public",
       searchIndexable: true,
@@ -55,5 +56,30 @@ export const DarkMode: Story = {
   },
   parameters: {
     themes: { themeOverride: "dark" },
+  },
+};
+
+const scrollSyncContent = [
+  "# A",
+  "![portrait](/scroll-sync-test/portrait.svg)",
+  "## B",
+  "![landscape 1](/scroll-sync-test/landscape-1.svg)",
+  "![landscape 2](/scroll-sync-test/landscape-2.svg)",
+  "## C",
+  "Wrapped text ".repeat(40),
+  ...Array.from({ length: 100 }, (_, index) => `Paragraph ${index + 1}`),
+].join("\n\n");
+
+export const ScrollSync: Story = {
+  decorators: [
+    (Story) => (
+      <div style={{ height: "calc(100vh - 32px)" }}>
+        <Story />
+      </div>
+    ),
+  ],
+  args: {
+    mode: "create",
+    initialValues: { title: "Scroll sync", contentMd: scrollSyncContent },
   },
 };
