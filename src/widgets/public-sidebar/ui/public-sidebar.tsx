@@ -127,7 +127,7 @@ export function PublicSidebarContent({
   return (
     <div>
       {tocHeadings.length > 0 && (
-        <SidebarSection title="목차">
+        <SidebarSection>
           <TocSection headings={tocHeadings} onItemClick={onItemClick} />
         </SidebarSection>
       )}
