@@ -1,7 +1,9 @@
 import type { StorybookConfig } from "@storybook/nextjs";
+import { createRequire } from "node:module";
 import path from "path";
 
 const __dirname = import.meta.dirname;
+const require = createRequire(import.meta.url);
 
 const config: StorybookConfig = {
   stories: ["../stories/**/*.stories.@(ts|tsx)"],
@@ -32,6 +34,10 @@ const config: StorybookConfig = {
         "@widgets": path.resolve(__dirname, "../src/widgets"),
         "@src": path.resolve(__dirname, "../src"),
         "@": path.resolve(__dirname, "../src"),
+        // Match Next's resolution of the non-DOM entry in Markdown workers.
+        "decode-named-character-reference$": createRequire(
+          require.resolve("remark-parse"),
+        ).resolve("decode-named-character-reference"),
       };
     }
 
