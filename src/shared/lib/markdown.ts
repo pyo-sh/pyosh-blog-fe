@@ -222,7 +222,7 @@ export async function renderMarkdown(
     ? await getHighlightedProcessor()
     : plainProcessor;
 
-  return String(await processor.process({ value: md, data: options }));
+  return String(await processor.process({ value: md, data: { ...options } }));
 }
 
 export function extractHeadings(markdown: string): TocItem[] {

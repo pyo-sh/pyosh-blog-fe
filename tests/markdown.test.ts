@@ -74,3 +74,15 @@ test("preview source lines survive tables and highlighted code without changing 
     /<p data-source-line="3">/,
   );
 });
+
+test("concurrent preview renders own their source-line metadata", async () => {
+  const options = Object.freeze({ includeSourceLines: true });
+  const [first, second] = await Promise.all([
+    renderMarkdown("# First\n\n```js\nconst a = 1;\n```", options),
+    renderMarkdown("\n\n# Second\n\nParagraph", options),
+  ]);
+  assert.match(first, /<h1[^>]*data-source-line="1"/);
+  assert.match(first, /<pre[^>]*data-source-line="3"/);
+  assert.match(second, /<h1[^>]*data-source-line="3"/);
+  assert.match(second, /<p data-source-line="5">/);
+});
