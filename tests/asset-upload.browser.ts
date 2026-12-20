@@ -270,6 +270,7 @@ test("failed second batch retries only missing uploads, with saved images decode
     await context.addCookies([
       { name: "sessionId", value: "test", url: appUrl },
     ]);
+    await page.clock.install();
     await page.goto("/manage/posts/new");
     await page
       .getByRole("textbox", { name: "제목", exact: true })
@@ -290,6 +291,18 @@ test("failed second batch retries only missing uploads, with saved images decode
         elements.every((image) => image.src.startsWith("blob:")),
       ),
     ).toBe(true);
+    // An unfinished fence can hide all rendered images for longer than the undo cache TTL.
+    const markdown = page.locator('textarea[name="contentMd"]');
+    const originalContent = await markdown.inputValue();
+    const contentEditor = page.locator(".cm-content");
+    const fencedContent = `\`\`\`\n${originalContent}`;
+    await contentEditor.fill(fencedContent);
+    await expect(markdown).toHaveValue(fencedContent);
+    await expect(previewImages).toHaveCount(0);
+    await page.clock.fastForward(31_000);
+    await contentEditor.fill(originalContent);
+    await expect(markdown).toHaveValue(originalContent);
+    await expectDecoded(previewImages, 7);
     await page.getByRole("button", { name: "저장", exact: true }).click();
     await expect(page.getByText("Test batch failed")).toBeVisible();
     expect(api.calls.map((batch) => batch.length)).toEqual([5, 2]);

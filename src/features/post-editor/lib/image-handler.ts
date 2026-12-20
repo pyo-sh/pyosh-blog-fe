@@ -1,5 +1,6 @@
 import {
   getPendingImageDestinations,
+  getRetainedPendingImageIds,
   PENDING_IMAGE_PREFIX,
   replacePendingImageDestinations,
 } from "./pending-image-destinations";
@@ -28,7 +29,7 @@ export interface PendingImage {
   errorMessage?: string;
 }
 
-export { PENDING_IMAGE_PREFIX };
+export { getRetainedPendingImageIds, PENDING_IMAGE_PREFIX };
 
 export function getPendingImageMarkdown(alt: string, id: string): string {
   return `![${alt}](${PENDING_IMAGE_PREFIX}${id})`;
@@ -83,7 +84,7 @@ export function syncPendingImagesWithContent(
   pendingImages: Map<string, PendingImage>;
   removedImages: Map<string, PendingImage>;
 } {
-  const activeIds = new Set(getPendingImageIds(contentMd));
+  const activeIds = getRetainedPendingImageIds(contentMd);
   const pendingImages = new Map<string, PendingImage>();
   const removedImages = new Map<string, PendingImage>();
 
@@ -116,11 +117,19 @@ export async function uploadPendingImages(
     .map((id) => pendingImages.get(id))
     .filter((image): image is PendingImage => image !== undefined);
 
+  if (targets.length !== ids.length) {
+    throw new Error(
+      "임시 이미지 파일을 찾을 수 없습니다. 이미지를 다시 선택하세요.",
+    );
+  }
+
   if (targets.length === 0) {
     return { contentMd, pendingImages };
   }
 
-  const uploads = targets.filter((image) => image.status !== "uploaded");
+  const uploads = targets.filter(
+    (image) => image.status !== "uploaded" || !image.uploadedUrl?.trim(),
+  );
 
   let nextImages = pendingImages;
 

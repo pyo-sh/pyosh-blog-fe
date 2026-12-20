@@ -22,6 +22,7 @@ import { ThumbnailUploader } from "./thumbnail-uploader";
 import {
   createPendingImage,
   getPendingImageIds,
+  getRetainedPendingImageIds,
   resolvePreviewContent,
   syncPendingImagesWithContent,
   uploadPendingImages,
@@ -408,7 +409,7 @@ export function PostForm({
 
   useEffect(() => {
     setPendingImages((current) => {
-      const activeIds = new Set(getPendingImageIds(values.contentMd));
+      const activeIds = getRetainedPendingImageIds(values.contentMd);
       const restored = new Map(current);
 
       activeIds.forEach((id) => {

@@ -39,6 +39,19 @@ export function getPendingImageDestinations(
   return lastDestinations;
 }
 
+// Keep files while their placeholders remain in the source, even during incomplete Markdown edits.
+export function getRetainedPendingImageIds(content: string): Set<string> {
+  const ids = new Set<string>();
+
+  for (const match of decodeString(content).matchAll(
+    /pending-upload:([a-f0-9-]+)/g,
+  )) {
+    ids.add(match[1]);
+  }
+
+  return ids;
+}
+
 function parsePendingImageDestinations(
   content: string,
 ): PendingImageDestination[] {

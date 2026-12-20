@@ -4,6 +4,8 @@ import { fetchAssets, uploadAssets } from "../src/entities/asset/api";
 import {
   createPendingImage,
   getPendingImageMarkdown,
+  getPendingImageIds,
+  syncPendingImagesWithContent,
   resolvePreviewContent,
   uploadPendingImages,
 } from "../src/features/post-editor/lib/image-handler";
@@ -377,4 +379,36 @@ test("entity-encoded destinations are recognized without a literal pending prefi
   const result = await uploadPendingImages(content, pending);
   assert.deepEqual(api.calls, [[image.file.name]]);
   assert.equal(result.contentMd, `![encoded](/uploads/${image.file.name})`);
+});
+
+test("temporarily fenced pending images retain files without uploading them until restored", async () => {
+  const api = mockApi();
+  const { images, content, pending } = pendingFiles(1);
+  const [image] = images;
+  const fenced = `\`\`\`\n${content}`;
+  assert.deepEqual(getPendingImageIds(fenced), []);
+  const synced = syncPendingImagesWithContent(fenced, pending);
+  assert.equal(synced.pendingImages.get(image.id), image);
+  assert.equal(synced.removedImages.size, 0);
+  const skipped = await uploadPendingImages(fenced, synced.pendingImages);
+  assert.equal(skipped.contentMd, fenced);
+  assert.deepEqual(api.calls, []);
+
+  const result = await uploadPendingImages(content, synced.pendingImages);
+  assert.deepEqual(api.calls, [[image.file.name]]);
+  assert.equal(
+    result.contentMd,
+    `![${image.alt}](/uploads/${image.file.name})`,
+  );
+});
+
+test("rendered pending images with missing local files reject before any upload", async () => {
+  const api = mockApi();
+  const { images, content, pending } = pendingFiles(2);
+  pending.delete(images[1].id);
+  await assert.rejects(
+    uploadPendingImages(content, pending),
+    /임시 이미지 파일을 찾을 수 없습니다/,
+  );
+  assert.deepEqual(api.calls, []);
 });
