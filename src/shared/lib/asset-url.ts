@@ -1,4 +1,4 @@
-const PUBLIC_API_URL = normalizeApiUrl(process.env.NEXT_PUBLIC_API_URL?.trim());
+import { PUBLIC_API_URL } from "../config/public-api-url";
 
 export function normalizeAssetUrl(url: string): string {
   const trimmedUrl = url.trim();
@@ -33,14 +33,22 @@ export function toCanonicalAssetUrl(url: string): string {
     return trimmedUrl;
   }
 
+  if (PUBLIC_API_URL.startsWith("/")) {
+    return trimmedUrl.startsWith(`${PUBLIC_API_URL}/uploads/`)
+      ? trimmedUrl.slice(PUBLIC_API_URL.length)
+      : trimmedUrl;
+  }
+
   try {
     const absoluteUrl = new URL(trimmedUrl);
+    const apiUrl = new URL(PUBLIC_API_URL);
+    const basePath = apiUrl.pathname.replace(/\/+$/, "");
 
     if (
-      absoluteUrl.origin === new URL(PUBLIC_API_URL).origin &&
-      absoluteUrl.pathname.startsWith("/uploads/")
+      absoluteUrl.origin === apiUrl.origin &&
+      absoluteUrl.pathname.startsWith(`${basePath}/uploads/`)
     ) {
-      return `${absoluteUrl.pathname}${absoluteUrl.search}${absoluteUrl.hash}`;
+      return `${absoluteUrl.pathname.slice(basePath.length)}${absoluteUrl.search}${absoluteUrl.hash}`;
     }
   } catch {
     return trimmedUrl;
@@ -49,10 +57,6 @@ export function toCanonicalAssetUrl(url: string): string {
   return trimmedUrl;
 }
 
-function normalizeApiUrl(url: string | undefined): string {
-  if (!url) {
-    return "";
-  }
-
-  return url.endsWith("/") ? url.slice(0, -1) : url;
+export function isManagedAssetUrl(url: string): boolean {
+  return toCanonicalAssetUrl(url).startsWith("/uploads/");
 }

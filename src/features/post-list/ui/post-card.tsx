@@ -2,6 +2,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { buildPostHref, type PublishedPostListItem } from "@entities/post";
 import remoteImageHosts from "@shared/config/remote-image-hosts.json";
+import { isManagedAssetUrl } from "@shared/lib/asset-url";
 import { cn } from "@shared/lib/style-utils";
 
 interface PostCardProps {
@@ -35,6 +36,7 @@ export function PostCard({ post, className }: PostCardProps) {
             <Image
               fill
               src={post.thumbnailUrl}
+              unoptimized={isManagedAssetUrl(post.thumbnailUrl)}
               alt={post.title}
               sizes="192px"
               className="object-cover transition-transform duration-300 group-hover:scale-[1.02]"

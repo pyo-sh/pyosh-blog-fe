@@ -11,6 +11,8 @@
     "lint": "eslint src",
     "compile:types": "tsc --noEmit",
     "test:scroll-sync": "playwright test --config tests/scroll-sync.playwright.config.ts",
+    "test:asset-url": "tsx --test tests/asset-url.test.ts",
+    "test:asset-url:browser": "playwright test --config tests/asset-url.playwright.config.ts",
     "test:markdown": "tsx --test tests/markdown.test.ts",
     "test:post-summary": "pnpm build && tsx --tsconfig tests/tsconfig.json --test tests/post-summary.test.ts",
     "storybook": "storybook dev -p 6006"

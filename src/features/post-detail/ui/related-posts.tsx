@@ -3,6 +3,7 @@ import documentTextLinear from "@iconify-icons/solar/document-text-linear";
 import Image from "next/image";
 import Link from "next/link";
 import { buildPostHref, type PostListItem } from "@entities/post";
+import { isManagedAssetUrl } from "@shared/lib/asset-url";
 
 interface RelatedPostsProps {
   posts: Array<Pick<PostListItem, "id" | "slug" | "title" | "thumbnailUrl">>;
@@ -33,6 +34,7 @@ export function RelatedPosts({ posts }: RelatedPostsProps) {
               {post.thumbnailUrl ? (
                 <Image
                   src={post.thumbnailUrl}
+                  unoptimized={isManagedAssetUrl(post.thumbnailUrl)}
                   alt={post.title}
                   width={180}
                   height={113}
