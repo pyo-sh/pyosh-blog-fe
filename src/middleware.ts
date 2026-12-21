@@ -1,9 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { INTERNAL_API_URL } from "@shared/config/internal-api-url";
+import { PUBLIC_API_URL } from "@shared/config/public-api-url";
 
 const MANAGE_LOGIN_PATH = "/manage/login";
 const MANAGE_HOME_PATH = "/manage";
-const API_URL = process.env.API_URL ?? "http://localhost:5500";
-const NEXT_PUBLIC_API_URL = process.env.NEXT_PUBLIC_API_URL?.trim() ?? "";
+
 const NOINDEX_HEADER_VALUE = "noindex, nofollow";
 const PRODUCTION_HOSTS = new Set(["pyosh.com", "www.pyosh.com"]);
 
@@ -33,7 +34,7 @@ function buildCspDirectives(nonce: string): string {
     "font-src 'self'",
     joinSources(
       "connect-src 'self'",
-      NEXT_PUBLIC_API_URL,
+      /^https?:\/\//i.test(PUBLIC_API_URL) ? `${PUBLIC_API_URL}/` : "",
       isDev ? "ws: wss:" : "",
     ),
   ].join("; ");
@@ -118,7 +119,7 @@ async function getManageAuthState(
   }
 
   try {
-    const response = await fetch(`${API_URL}/auth/me`, {
+    const response = await fetch(`${INTERNAL_API_URL}/auth/me`, {
       headers: {
         Cookie: cookieHeader,
       },

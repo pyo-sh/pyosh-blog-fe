@@ -17,6 +17,7 @@ import { fetchPosts, fetchPostBySlug } from "@entities/post";
 import { CommentList } from "@features/comment-section";
 import { PostContent, RelatedPosts, ViewCounter } from "@features/post-detail";
 import { ApiResponseError } from "@shared/api";
+import { isManagedAssetUrl } from "@shared/lib/asset-url";
 import { extractHeadings, type TocItem } from "@shared/lib/markdown";
 import { buildPostHref } from "@shared/lib/post-url";
 import {
@@ -223,6 +224,7 @@ export default async function PostDetailPage({ params }: PostDetailPageProps) {
             <div className="relative aspect-video w-full">
               <Image
                 src={post.thumbnailUrl}
+                unoptimized={isManagedAssetUrl(post.thumbnailUrl)}
                 alt={post.title}
                 fill
                 priority
