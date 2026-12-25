@@ -1,3 +1,4 @@
+import { isolateHistory } from "@codemirror/commands";
 import {
   ChangeSpec,
   EditorSelection,
@@ -273,6 +274,7 @@ export function insertMarkdownImages(
   view.dispatch({
     changes: { from, to, insert },
     selection: EditorSelection.cursor(from + insert.length),
+    annotations: isolateHistory.of("full"),
   });
 
   view.focus();

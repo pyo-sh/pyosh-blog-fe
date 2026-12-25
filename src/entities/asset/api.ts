@@ -4,6 +4,7 @@ import type {
   AssetListParams,
   AssetUploadMetadata,
   UploadedAsset,
+  TemporaryAsset,
   UpdateAssetBody,
   UploadAssetsResponse,
 } from "./model";
@@ -17,7 +18,120 @@ import {
   handleManageAuthBoundaryFailure,
 } from "@shared/api";
 import { PUBLIC_API_URL } from "@shared/config/public-api-url";
-import { normalizeAssetUrl } from "@shared/lib/asset-url";
+import { normalizeAssetUrl, toCanonicalAssetUrl } from "@shared/lib/asset-url";
+
+/** Editor attachments never fall back to the permanent management endpoint. */
+export async function uploadTemporaryAsset(
+  file: File,
+  attachmentId: string,
+  options: {
+    signal: AbortSignal;
+    onProgress?: (percent: number) => void;
+    metadata?: AssetUploadMetadata;
+  },
+): Promise<TemporaryAsset> {
+  const csrfToken = await getCsrfToken();
+  options.signal.throwIfAborted();
+
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const abort = () => xhr.abort();
+    const cleanup = () => options.signal.removeEventListener("abort", abort);
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) {
+        options.onProgress?.(Math.round((event.loaded / event.total) * 100));
+      }
+    };
+    xhr.onabort = () => {
+      cleanup();
+      reject(new DOMException("전송이 취소됐습니다.", "AbortError"));
+    };
+    xhr.onerror = () => {
+      cleanup();
+      reject(
+        new Error(
+          "첨부 전송 중 네트워크 오류가 발생했습니다. 같은 파일을 재시도하세요.",
+        ),
+      );
+    };
+    xhr.timeout = 120_000;
+    xhr.ontimeout = () => {
+      cleanup();
+      reject(
+        new Error("첨부 전송 시간이 초과됐습니다. 같은 파일을 재시도하세요."),
+      );
+    };
+    xhr.onload = () => {
+      cleanup();
+      try {
+        let data;
+        try {
+          data = JSON.parse(xhr.responseText);
+        } catch {
+          data = undefined;
+        }
+        if (xhr.status < 200 || xhr.status >= 300) {
+          handleManageAuthBoundaryFailure(xhr.status);
+          reject(
+            new ApiResponseError({
+              statusCode: xhr.status,
+              message:
+                typeof data?.message === "string" && data.message.trim()
+                  ? data.message
+                  : `첨부 전송 실패 (HTTP ${xhr.status})`,
+              code: typeof data?.code === "string" ? data.code : undefined,
+            }),
+          );
+
+          return;
+        }
+        const asset = data?.assets?.[0] as TemporaryAsset | undefined;
+        const url =
+          typeof asset?.url === "string" ? toCanonicalAssetUrl(asset.url) : "";
+        if (
+          data?.assets?.length !== 1 ||
+          !asset ||
+          !Number.isSafeInteger(asset.id) ||
+          asset.id <= 0 ||
+          !asset.category ||
+          !Number.isSafeInteger(asset.category.id) ||
+          typeof asset.category.name !== "string" ||
+          typeof asset.mimeType !== "string" ||
+          !Number.isFinite(asset.sizeBytes) ||
+          asset.attachmentId !== attachmentId ||
+          !/^\/uploads\/[^\s<>?#]+$/.test(url) ||
+          url.split("/").some((part) => [".", ".."].includes(part)) ||
+          (asset.retentionStatus !== "temporary" &&
+            asset.retentionStatus !== "permanent") ||
+          (asset.retentionStatus === "temporary"
+            ? typeof asset.expiresAt !== "string" ||
+              !Number.isFinite(Date.parse(asset.expiresAt))
+            : asset.expiresAt !== null)
+        )
+          throw new Error("첨부 응답의 ID·주소·보존 상태가 올바르지 않습니다.");
+        resolve({ ...asset, url });
+      } catch (error) {
+        reject(
+          error instanceof Error
+            ? error
+            : new Error("첨부 응답을 읽을 수 없습니다."),
+        );
+      }
+    };
+    xhr.open("POST", `${PUBLIC_API_URL}/assets/upload/temporary`);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader("x-csrf-token", csrfToken);
+    options.signal.addEventListener("abort", abort, { once: true });
+    const form = new FormData();
+    form.append("files", file);
+    form.append(
+      "metadata",
+      JSON.stringify([{ ...options.metadata, attachmentId }]),
+    );
+    xhr.send(form);
+    if (options.signal.aborted) abort();
+  });
+}
 
 export async function fetchAssets(
   pageOrParams: number | AssetListParams = 1,

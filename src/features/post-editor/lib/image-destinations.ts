@@ -1,0 +1,300 @@
+import { markdownLanguage } from "@codemirror/lang-markdown";
+import remarkGfm from "remark-gfm";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
+import { visit } from "unist-util-visit";
+import type {
+  Definition,
+  Image,
+  ImageReference,
+  LinkReference,
+  Root,
+} from "mdast";
+import { toCanonicalAssetUrl } from "@shared/lib/asset-url";
+
+const parser = unified().use(remarkParse).use(remarkGfm);
+export interface ImageDestination {
+  from: number;
+  to: number;
+  url: string;
+  definitionId?: string;
+}
+interface IncompleteMarker {
+  from: number;
+  to: number;
+  id: string;
+}
+interface ImageUsage {
+  from: number;
+  to: number;
+  url: string;
+  referenceId?: string;
+  altTo: number;
+  titleSource: string;
+}
+interface ImageSourceAnalysis {
+  source: string;
+  destinations: ImageDestination[];
+  incomplete: IncompleteMarker[];
+  usages: ImageUsage[];
+  sharedDefinitions: Set<string>;
+}
+// Source-only results are shared by preview, status, completion and submit checks.
+// Bound retained documents so typing/progress never builds an unbounded text cache.
+const sourceCache: ImageSourceAnalysis[] = [];
+
+export function analyzeImageSource(source: string): ImageSourceAnalysis {
+  const cached = sourceCache.find((entry) => entry.source === source);
+  if (cached) return cached;
+  const analysis: ImageSourceAnalysis = {
+    source,
+    destinations: [],
+    incomplete: [],
+    usages: [],
+    sharedDefinitions: new Set(),
+  };
+  sourceCache.unshift(analysis);
+  if (sourceCache.length > 2) sourceCache.pop();
+  if (!source.includes("![") && !source.includes("pending-upload:"))
+    return analysis;
+  const tree = markdownLanguage.parser.parse(source);
+  if (source.includes("pending-upload:")) {
+    for (const match of source.matchAll(/pending-upload:([a-f0-9-]+)/gi)) {
+      const from = match.index!;
+      let node = tree.resolveInner(from, 1);
+      let excluded = false;
+      for (; node.parent; node = node.parent) {
+        if (
+          [
+            "Image",
+            "Link",
+            "InlineCode",
+            "CodeBlock",
+            "HTMLBlock",
+            "HTMLTag",
+            "LinkReference",
+          ].includes(node.name)
+        )
+          excluded = true;
+        if (node.name === "FencedCode") {
+          if (node.getChildren("CodeMark").length > 1) excluded = true;
+        }
+      }
+      const lineStart = source.lastIndexOf("\n", from) + 1;
+      const opener = source.lastIndexOf("![", from);
+      let escapes = 0;
+      for (
+        let index = opener - 1;
+        index >= 0 && source[index] === "\\";
+        index--
+      )
+        escapes++;
+      const imageDestination =
+        opener >= 0 &&
+        escapes % 2 === 0 &&
+        /!\[[\s\S]*\]\(\s*<?$/.test(source.slice(opener, from));
+      const referenceDestination = /^\s{0,3}\[[^\]]+\]:\s*<?$/.test(
+        source.slice(lineStart, from),
+      );
+      if (!excluded && (imageDestination || referenceDestination)) {
+        analysis.incomplete.push({
+          from,
+          to: from + match[0].length,
+          id: match[1],
+        });
+      }
+    }
+  }
+  if (!source.includes("![")) return analysis;
+  // remark consumes a leading BOM without accounting for it in offsets.
+  const bom = source.startsWith("\uFEFF") ? 1 : 0;
+  const root = parser.parse(source.slice(bom)) as Root;
+  const targets: Array<Image | Definition> = [];
+  const references = new Set<string>();
+  const imageNodes = new Map<number, Image | ImageReference>();
+  const definitions = new Map<string, Definition>();
+  visit(root, (node) => {
+    if (node.type === "image" || node.type === "imageReference")
+      imageNodes.set(
+        (node.position?.start.offset ?? -1) + bom,
+        node as Image | ImageReference,
+      );
+    if (node.type === "image") targets.push(node as Image);
+    if (node.type === "linkReference")
+      analysis.sharedDefinitions.add((node as LinkReference).identifier);
+    if (node.type === "imageReference")
+      references.add((node as ImageReference).identifier);
+    if (
+      node.type === "definition" &&
+      !definitions.has((node as Definition).identifier)
+    ) {
+      definitions.set((node as Definition).identifier, node as Definition);
+    }
+  });
+  for (const id of references) {
+    const definition = definitions.get(id);
+    if (definition) targets.push(definition);
+  }
+  const ranges = new Map(
+    targets.map((node) => [(node.position?.start.offset ?? -1) + bom, node]),
+  );
+  const cursor = tree.cursor();
+  do {
+    if (cursor.name !== "Image" && cursor.name !== "LinkReference") continue;
+    if (cursor.name === "Image") {
+      const image = imageNodes.get(cursor.from);
+      const definition =
+        image?.type === "imageReference"
+          ? definitions.get(image.identifier)
+          : undefined;
+      const url = image?.type === "image" ? image.url : definition?.url;
+      const closeAlt = cursor.node
+        .getChildren("LinkMark")
+        .find((mark) => source.slice(mark.from, mark.to) === "]");
+      if (image && url !== undefined && closeAlt) {
+        let titleSource = "";
+        if (definition) {
+          let node = tree.resolveInner(
+            (definition.position?.start.offset ?? -1) + bom,
+            1,
+          );
+          while (node.parent && node.name !== "LinkReference")
+            node = node.parent;
+          const title = node.getChild("LinkTitle");
+          if (title) titleSource = source.slice(title.from, title.to);
+        }
+        analysis.usages.push({
+          from: cursor.from,
+          to: cursor.to,
+          url,
+          referenceId:
+            image.type === "imageReference" ? image.identifier : undefined,
+          altTo: closeAlt.to,
+          titleSource,
+        });
+      }
+    }
+    const semantic = ranges.get(cursor.from);
+    const token = cursor.node.getChild("URL");
+    if (!semantic || !token) continue;
+    const angle = source[token.from] === "<";
+    analysis.destinations.push({
+      from: token.from + (angle ? 1 : 0),
+      to: token.to - (angle ? 1 : 0),
+      url: semantic.url,
+      definitionId:
+        semantic.type === "definition" ? semantic.identifier : undefined,
+    });
+  } while (cursor.next());
+  analysis.destinations.sort((a, b) => a.from - b.from);
+
+  return analysis;
+}
+
+/** Renderer semantics and editor URL tokens; never reserialize Markdown. */
+export function imageDestinations(source: string): ImageDestination[] {
+  return analyzeImageSource(source).destinations;
+}
+
+export function incompleteOwnedImageIds(
+  source: string,
+  ids: Iterable<string>,
+): string[] {
+  const owned = new Set(ids);
+  if (!owned.size || !source.includes("pending-upload:")) return [];
+
+  return [
+    ...new Set(
+      analyzeImageSource(source)
+        .incomplete.filter(({ id }) => owned.has(id))
+        .map(({ id }) => id),
+    ),
+  ];
+}
+
+/** A shared definition belongs to ordinary links too: rewrite only its image usages. */
+export function imageReplacementChanges(
+  source: string,
+  replacement: (url: string) => string | undefined,
+) {
+  const analysis = analyzeImageSource(source);
+  const changes: Array<{ from: number; to: number; insert: string }> = [];
+  for (const destination of analysis.destinations) {
+    if (
+      destination.definitionId &&
+      analysis.sharedDefinitions.has(destination.definitionId)
+    )
+      continue;
+    const insert = replacement(destination.url);
+    if (insert !== undefined)
+      changes.push({ from: destination.from, to: destination.to, insert });
+  }
+  for (const usage of analysis.usages) {
+    if (
+      !usage.referenceId ||
+      !analysis.sharedDefinitions.has(usage.referenceId)
+    )
+      continue;
+    const url = replacement(usage.url);
+    if (url !== undefined)
+      changes.push({
+        from: usage.altTo,
+        to: usage.to,
+        insert: `(${url}${usage.titleSource ? ` ${usage.titleSource}` : ""})`,
+      });
+  }
+
+  return changes.sort((a, b) => a.from - b.from);
+}
+
+/** Remove actual image usages, leaving reference definitions and ordinary links intact. */
+export function removeImageReferences(source: string, urls: Iterable<string>) {
+  const targets = new Set([...urls].map(toCanonicalAssetUrl));
+  const analysis = analyzeImageSource(source);
+
+  return [
+    ...analysis.usages
+      .filter(({ url }) => targets.has(toCanonicalAssetUrl(url)))
+      .map(({ from, to }) => ({ from, to, insert: "" })),
+    ...analysis.incomplete
+      .filter(({ id }) => targets.has(`pending-upload:${id}`))
+      .map(({ from, to }) => ({ from, to, insert: "" })),
+  ].sort((a, b) => a.from - b.from);
+}
+
+export function replaceImageReference(
+  source: string,
+  expected: string,
+  insert: string,
+) {
+  const target = toCanonicalAssetUrl(expected);
+
+  return imageReplacementChanges(source, (url) =>
+    toCanonicalAssetUrl(url) === target ? insert : undefined,
+  );
+}
+
+/** Explicit recovery only changes eligible image destinations, including unfinished ones. */
+export function markerEditChanges(source: string, id: string, insert: string) {
+  if (!insert) return removeImageReferences(source, [`pending-upload:${id}`]);
+
+  return [
+    ...replaceImageReference(source, `pending-upload:${id}`, insert),
+    ...analyzeImageSource(source)
+      .incomplete.filter((marker) => marker.id === id)
+      .map(({ from, to }) => ({ from, to, insert })),
+  ].sort((a, b) => a.from - b.from);
+}
+
+export function replaceDestinations(
+  source: string,
+  changes: Array<{ from: number; to: number; insert: string }>,
+): string {
+  let result = source;
+  for (const change of [...changes].sort((a, b) => b.from - a.from)) {
+    result =
+      result.slice(0, change.from) + change.insert + result.slice(change.to);
+  }
+
+  return result;
+}

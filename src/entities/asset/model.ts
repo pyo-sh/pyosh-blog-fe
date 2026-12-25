@@ -25,6 +25,12 @@ export interface Asset extends UploadedAsset {
   createdAt: string;
 }
 
+export interface TemporaryAsset extends UploadedAsset {
+  attachmentId: string;
+  retentionStatus: "temporary" | "permanent";
+  expiresAt: string | null;
+}
+
 export interface UploadAssetsResponse {
   assets: UploadedAsset[];
 }

@@ -5,6 +5,7 @@ export type {
   AssetListParams,
   AssetUploadMetadata,
   UploadedAsset,
+  TemporaryAsset,
   UpdateAssetBody,
 } from "./model";
 export { adminAssetKeys } from "./query-keys";
@@ -19,6 +20,7 @@ export {
   updateAssetCategory,
   updateAssetsCategory,
   uploadAssets,
+  uploadTemporaryAsset,
 } from "./api";
 export { AssetPickerModal } from "./ui/asset-picker-modal";
 export {
