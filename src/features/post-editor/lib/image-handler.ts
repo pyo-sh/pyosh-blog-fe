@@ -44,11 +44,17 @@ export function getPendingImageMarkdown(alt: string, id: string): string {
   return `![${alt}](${PENDING_IMAGE_PREFIX}${id})`;
 }
 export function getPendingImageIds(source: string): string[] {
+  if (!mightContainMarker(source)) return [];
+
   return imageDestinations(source).flatMap(({ url }) =>
     url.startsWith(PENDING_IMAGE_PREFIX)
       ? [url.slice(PENDING_IMAGE_PREFIX.length)]
       : [],
   );
+}
+function mightContainMarker(source: string): boolean {
+  // Entity/backslash spellings may decode to the marker scheme.
+  return source.includes(PENDING_IMAGE_PREFIX) || /[&\\]/.test(source);
 }
 export function validatePendingImageFile(file: File): string | null {
   if (!ACCEPTED_PENDING_IMAGE_TYPES.has(file.type))
@@ -62,6 +68,12 @@ export function resolvedImageChanges(
   source: string,
   images: ReadonlyMap<string, PendingImage>,
 ) {
+  if (
+    !mightContainMarker(source) ||
+    ![...images.values()].some((image) => image.uploadedUrl)
+  )
+    return [];
+
   return imageDestinations(source).flatMap(({ from, to, url }) => {
     if (!url.startsWith(PENDING_IMAGE_PREFIX)) return [];
     const image = images.get(url.slice(PENDING_IMAGE_PREFIX.length));
@@ -73,6 +85,8 @@ export function resolvePreviewContent(
   source: string,
   images: ReadonlyMap<string, PendingImage>,
 ): string {
+  if (!images.size || !mightContainMarker(source)) return source;
+
   return replaceDestinations(
     source,
     imageDestinations(source).flatMap(({ from, to, url }) => {
@@ -219,6 +233,7 @@ export class AttachmentQueue {
   }
 
   reconcile(source: string, thumbnailId: string | null) {
+    if (!this.images.size) return;
     const activeIds = new Set(getPendingImageIds(source));
     for (const [id, image] of this.images) {
       if (

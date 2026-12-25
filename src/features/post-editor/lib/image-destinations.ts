@@ -6,75 +6,69 @@ import { visit } from "unist-util-visit";
 import type { Definition, Image, ImageReference, Root } from "mdast";
 
 const parser = unified().use(remarkParse).use(remarkGfm);
+export interface ImageDestination {
+  from: number;
+  to: number;
+  url: string;
+}
+interface IncompleteMarker {
+  from: number;
+  to: number;
+  id: string;
+}
+interface ImageSourceAnalysis {
+  source: string;
+  destinations: ImageDestination[];
+  incomplete: IncompleteMarker[];
+}
+// Source-only results are shared by preview, status, completion and submit checks.
+// Bound retained documents so typing/progress never builds an unbounded text cache.
+const sourceCache: ImageSourceAnalysis[] = [];
 
-/** An owned attachment may temporarily live in an unfinished fence or image. */
-export function incompleteOwnedImageIds(
-  source: string,
-  ids: Iterable<string>,
-): string[] {
+export function analyzeImageSource(source: string): ImageSourceAnalysis {
+  const cached = sourceCache.find((entry) => entry.source === source);
+  if (cached) return cached;
+  const analysis: ImageSourceAnalysis = {
+    source,
+    destinations: [],
+    incomplete: [],
+  };
+  sourceCache.unshift(analysis);
+  if (sourceCache.length > 2) sourceCache.pop();
+  if (!source.includes("![") && !source.includes("pending-upload:"))
+    return analysis;
   const tree = markdownLanguage.parser.parse(source);
-  const retained: string[] = [];
-  for (const id of ids) {
-    const token = `pending-upload:${id}`;
-    let index = source.indexOf(token);
-    while (index !== -1) {
-      let node = tree.resolveInner(index, 1);
+  if (source.includes("pending-upload:")) {
+    for (const match of source.matchAll(/pending-upload:([a-f0-9-]+)/gi)) {
+      const from = match.index!;
+      let node = tree.resolveInner(from, 1);
       let excluded = false;
-      let unfinishedFence = false;
       for (; node.parent; node = node.parent) {
         if (
           ["Image", "Link", "InlineCode", "LinkReference"].includes(node.name)
         )
           excluded = true;
         if (node.name === "FencedCode") {
-          unfinishedFence = node.getChildren("CodeMark").length === 1;
-          if (!unfinishedFence) excluded = true;
+          if (node.getChildren("CodeMark").length > 1) excluded = true;
         }
       }
-      const lineStart = source.lastIndexOf("\n", index) + 1;
-      if (
-        !excluded &&
-        (unfinishedFence ||
-          /!\[[^\n]*\]\(\s*<?[^)]*$/.test(source.slice(lineStart, index)))
-      ) {
-        retained.push(id);
-        break;
+      const lineStart = source.lastIndexOf("\n", from) + 1;
+      const opener = source.lastIndexOf("![", from);
+      const imageDestination =
+        opener >= 0 && /!\[[\s\S]*\]\(\s*<?$/.test(source.slice(opener, from));
+      const referenceDestination = /^\s{0,3}\[[^\]]+\]:\s*<?$/.test(
+        source.slice(lineStart, from),
+      );
+      if (!excluded && (imageDestination || referenceDestination)) {
+        analysis.incomplete.push({
+          from,
+          to: from + match[0].length,
+          id: match[1],
+        });
       }
-      index = source.indexOf(token, index + token.length);
     }
   }
-
-  return retained;
-}
-
-export function markerEditChanges(source: string, id: string, insert: string) {
-  const token = `pending-upload:${id}`;
-  const destinations = imageDestinations(source).filter(
-    ({ url }) => url === token,
-  );
-  if (destinations.length)
-    return destinations.map(({ from, to }) => ({ from, to, insert }));
-  if (!incompleteOwnedImageIds(source, [id]).length) return [];
-  const changes = [];
-  let index = source.indexOf(token);
-  while (index !== -1) {
-    changes.push({ from: index, to: index + token.length, insert });
-    index = source.indexOf(token, index + token.length);
-  }
-
-  return changes;
-}
-
-export interface ImageDestination {
-  from: number;
-  to: number;
-  url: string;
-}
-
-/** Semantic images from the renderer's grammar; ranges from the editor's URL tokens.
- * Only destination tokens are changed, never alt/title or serialized Markdown.
- */
-export function imageDestinations(source: string): ImageDestination[] {
+  if (!source.includes("![")) return analysis;
   // remark consumes a leading BOM without accounting for it in offsets.
   const bom = source.startsWith("\uFEFF") ? 1 : 0;
   const root = parser.parse(source.slice(bom)) as Root;
@@ -99,22 +93,57 @@ export function imageDestinations(source: string): ImageDestination[] {
   const ranges = new Map(
     targets.map((node) => [(node.position?.start.offset ?? -1) + bom, node]),
   );
-  const result: ImageDestination[] = [];
-  const cursor = markdownLanguage.parser.parse(source).cursor();
+  const cursor = tree.cursor();
   do {
     if (cursor.name !== "Image" && cursor.name !== "LinkReference") continue;
     const semantic = ranges.get(cursor.from);
     const token = cursor.node.getChild("URL");
     if (!semantic || !token) continue;
     const angle = source[token.from] === "<";
-    result.push({
+    analysis.destinations.push({
       from: token.from + (angle ? 1 : 0),
       to: token.to - (angle ? 1 : 0),
       url: semantic.url,
     });
   } while (cursor.next());
+  analysis.destinations.sort((a, b) => a.from - b.from);
 
-  return result.sort((a, b) => a.from - b.from);
+  return analysis;
+}
+
+/** Renderer semantics and editor URL tokens; never reserialize Markdown. */
+export function imageDestinations(source: string): ImageDestination[] {
+  return analyzeImageSource(source).destinations;
+}
+
+export function incompleteOwnedImageIds(
+  source: string,
+  ids: Iterable<string>,
+): string[] {
+  const owned = new Set(ids);
+  if (!owned.size || !source.includes("pending-upload:")) return [];
+
+  return [
+    ...new Set(
+      analyzeImageSource(source)
+        .incomplete.filter(({ id }) => owned.has(id))
+        .map(({ id }) => id),
+    ),
+  ];
+}
+
+/** Explicit recovery/removal edits only eligible destinations, including unfinished ones. */
+export function markerEditChanges(source: string, id: string, insert: string) {
+  const analysis = analyzeImageSource(source);
+
+  return [
+    ...analysis.destinations.filter(
+      ({ url }) => url === `pending-upload:${id}`,
+    ),
+    ...analysis.incomplete.filter((marker) => marker.id === id),
+  ]
+    .map(({ from, to }) => ({ from, to, insert }))
+    .sort((a, b) => a.from - b.from);
 }
 
 export function replaceDestinations(

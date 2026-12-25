@@ -294,3 +294,34 @@ test("reload confirms unsaved changes and does not claim to recover local attach
     await close(api);
   }
 });
+
+test("an uploaded marker in an unfinished fence can be removed without changing prose/code copies or blocking save", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi({ delayMs: 700 });
+  await start(api);
+  try {
+    await openEditor(page, context);
+    await attach(page, "remove-fence", 1);
+    const inserted = await source(page);
+    const token = inserted.match(/pending-upload:[a-f0-9-]+/)![0];
+    const literals = `${token} prose\n\`${token}\`\n\n\`\`\`md\n![example](${token})\n\`\`\`\n\n`;
+    await editor(page).press("ControlOrMeta+Home");
+    await page.keyboard.insertText(literals + "```\n");
+    await expect.poll(() => api.assets.length).toBe(1);
+    await expect(
+      page.getByText("전송 완료 · 글 저장은 별도", { exact: false }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "첨부 제거", exact: true }).click();
+    await expect
+      .poll(() => source(page))
+      .toBe(literals + "```\n![remove-fence-0]()");
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect.poll(() => api.posts.length).toBe(1);
+    expect(api.posts[0].contentMd).toBe(literals + "```\n![remove-fence-0]()");
+    expect(api.calls).toHaveLength(1);
+  } finally {
+    await close(api);
+  }
+});

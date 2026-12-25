@@ -421,3 +421,36 @@ test("category preparation is frozen for idempotent retries and cancellation pre
   assert.equal(sent, false);
   canceled.dispose();
 });
+
+test("incomplete-marker recovery touches only destination ranges, leaving literal copies intact", async () => {
+  const { markerEditChanges, analyzeImageSource } =
+    await import("../src/features/post-editor/lib/image-destinations");
+  const id = crypto.randomUUID();
+  const token = `pending-upload:${id}`;
+  const literals = `prose ${token}\n\`${token}\`\n\n\`\`\`md\n![example](${token})\n\`\`\`\n\n![${token}](/uploads/old.png "${token}")\n\n`;
+  const source = literals + `![unfinished](<${token}`;
+  const analysis = analyzeImageSource(source);
+  const edited = replaceDestinations(
+    source,
+    markerEditChanges(source, id, "pending-upload:replacement"),
+  );
+  assert.equal(edited, literals + "![unfinished](<pending-upload:replacement");
+  assert.equal(
+    replaceDestinations(source, markerEditChanges(source, id, "")),
+    literals + "![unfinished](<",
+  );
+  // Status, preview, reconciliation and completion all reuse source-only syntax data.
+  for (let i = 0; i < 30; i++) {
+    getPendingImageIds(source);
+    unresolvedImageIds(source, new Map());
+    resolvedImageChanges(source, new Map());
+    resolvePreviewContent(source, new Map());
+    assert.equal(analyzeImageSource(source), analysis);
+  }
+  const fenced =
+    literals + `\`\`\`\n![image](${token})\n${token} prose example`;
+  assert.equal(
+    replaceDestinations(fenced, markerEditChanges(fenced, id, "")),
+    literals + `\`\`\`\n![image]()\n${token} prose example`,
+  );
+});

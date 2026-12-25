@@ -467,7 +467,10 @@ function PostFormSession({
   }, []);
 
   useEffect(() => {
-    queue.reconcile(values.contentMd, thumbnailIdRef.current);
+    queue.reconcile(values.contentMd, thumbnailId);
+  }, [queue, values.contentMd, thumbnailId]);
+
+  useEffect(() => {
     const view = editorRef.current;
     const source = view?.state.doc.toString() ?? valuesRef.current.contentMd;
     const changes = resolvedImageChanges(source, pendingImages);
@@ -503,15 +506,6 @@ function PostFormSession({
     queryKey: adminAssetKeys.categories(),
     queryFn: fetchAssetCategories,
   });
-  const currentPostAssets = [...pendingImages.values()].flatMap((image) =>
-    image.asset &&
-    (image.kind === "body"
-      ? values.contentMd.includes(image.uploadedUrl!) ||
-        values.contentMd.includes(`pending-upload:${image.id}`)
-      : image.id === thumbnailId)
-      ? [{ ...image.asset, createdAt: new Date().toISOString() }]
-      : [],
-  );
   const categoriesQuery = useQuery({
     queryKey: adminCategoryKeys.tree(),
     queryFn: () => fetchCategoriesAdmin(),
@@ -611,11 +605,26 @@ function PostFormSession({
     () => resolvePreviewContent(values.contentMd, pendingImages),
     [pendingImages, values.contentMd],
   );
+  const shouldScanAssetUrls = pendingImages.size > 0 || showThumbnailPicker;
   const currentPostAssetUrls = useMemo(
-    () => extractMarkdownImageUrls(values.contentMd),
-    [values.contentMd],
+    () =>
+      shouldScanAssetUrls ? extractMarkdownImageUrls(values.contentMd) : [],
+    [values.contentMd, shouldScanAssetUrls],
   );
   const pendingIds = unresolvedImageIds(values.contentMd, pendingImages);
+  const currentPostAssetUrlSet = useMemo(
+    () => new Set(currentPostAssetUrls),
+    [currentPostAssetUrls],
+  );
+  const currentPostAssets = [...pendingImages.values()].flatMap((image) =>
+    image.asset &&
+    (image.kind === "body"
+      ? currentPostAssetUrlSet.has(image.uploadedUrl!) ||
+        pendingIds.includes(image.id)
+      : image.id === thumbnailId)
+      ? [{ ...image.asset, createdAt: new Date().toISOString() }]
+      : [],
+  );
   const pendingImageCount = pendingIds.length;
   const visibleAttachmentIds = [
     ...new Set([
@@ -708,11 +717,14 @@ function PostFormSession({
     const source = view?.state.doc.toString() ?? valuesRef.current.contentMd;
     // Removal is explicit, including a marker temporarily inside incomplete syntax.
     const image = queue.getSnapshot().get(id);
-    const changes = image?.uploadedUrl
-      ? imageDestinations(source)
-          .filter(({ url }) => url === image.uploadedUrl)
-          .map(({ from, to }) => ({ from, to, insert: "" }))
-      : markerEditChanges(source, id, "");
+    const changes = [
+      ...markerEditChanges(source, id, ""),
+      ...(image?.uploadedUrl
+        ? imageDestinations(source)
+            .filter(({ url }) => url === image.uploadedUrl)
+            .map(({ from, to }) => ({ from, to, insert: "" }))
+        : []),
+    ].sort((a, b) => a.from - b.from);
     if (view) view.dispatch({ changes });
     else handleFieldChange("contentMd", replaceDestinations(source, changes));
     queue.remove(id);
