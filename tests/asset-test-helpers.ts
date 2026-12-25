@@ -68,7 +68,9 @@ export function mockApi(
   let active = 0;
   let maxActive = 0;
   let saveAttempts = 0;
-  let invalidThumbnail: string | undefined;
+  let invalidReference:
+    | { field: "thumbnailUrl" | "contentMd"; url: string }
+    | undefined;
   const server = createServer(async (request, response) => {
     const url = new URL(request.url!, apiUrl);
     const pathname = url.pathname.replace(/^\/run-\d+(?=\/)/, "");
@@ -200,17 +202,15 @@ export function mockApi(
       await new Promise((resolve) =>
         setTimeout(resolve, options.saveDelayMs ?? 0),
       );
-      if (invalidThumbnail) {
-        const url = invalidThumbnail;
-        invalidThumbnail = undefined;
+      if (invalidReference) {
+        const reference = invalidReference;
+        invalidReference = undefined;
         return json(
           {
             statusCode: 409,
             message: "thumbnail expired",
             code: "ASSET_REFERENCE_UNAVAILABLE",
-            invalidReferences: [
-              { field: "thumbnailUrl", url, reason: "expired" },
-            ],
+            invalidReferences: [{ ...reference, reason: "expired" }],
           },
           409,
         );
@@ -291,8 +291,11 @@ export function mockApi(
     get saveAttempts() {
       return saveAttempts;
     },
+    rejectBody: (url: string) => {
+      invalidReference = { field: "contentMd", url };
+    },
     rejectThumbnail: (url: string) => {
-      invalidThumbnail = url;
+      invalidReference = { field: "thumbnailUrl", url };
     },
     failSave: () => {
       failNextSave = true;

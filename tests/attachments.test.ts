@@ -512,3 +512,91 @@ test("escaped incomplete image examples and raw HTML blocks keep owned literal m
   }
   queue.dispose();
 });
+
+test("reference image completion and removal preserve a shared ordinary link definition, raw alt and title", async () => {
+  const { removeImageReferences, replaceImageReference } =
+    await import("../src/features/post-editor/lib/image-destinations");
+  const queue = new AttachmentQueue(async (_, id) => asset(id));
+  const image = queue.add(file());
+  await tick();
+  const token = `pending-upload:${image.id}`;
+  const source = `\uFEFF[download][asset]\r\n![a [b] \\]][asset]\r\n\r\n[asset]: <${token}> 'raw &amp; title'\r\n`;
+  const next = replaceDestinations(
+    source,
+    resolvedImageChanges(source, queue.getSnapshot()),
+  );
+  assert.equal(
+    next,
+    source.replace(
+      "![a [b] \\]][asset]",
+      `![a [b] \\]](${asset(image.id).url} 'raw &amp; title')`,
+    ),
+  );
+  assert.deepEqual(getPendingImageIds(next), []);
+  const removed = replaceDestinations(
+    source,
+    removeImageReferences(source, [token]),
+  );
+  assert.equal(removed, source.replace("![a [b] \\]][asset]", ""));
+  assert.ok(removed.includes(`[asset]: <${token}> 'raw &amp; title'`));
+  const replacement = replaceDestinations(
+    source,
+    replaceImageReference(source, token, "/uploads/replacement.png"),
+  );
+  assert.equal(
+    replacement,
+    source.replace(
+      "![a [b] \\]][asset]",
+      "![a [b] \\]](/uploads/replacement.png 'raw &amp; title')",
+    ),
+  );
+  queue.dispose();
+});
+
+test("removal and recovery match equivalent absolute API URLs using canonical identity", async () => {
+  const { removeImageReferences, replaceImageReference } =
+    await import("../src/features/post-editor/lib/image-destinations");
+  const { PUBLIC_API_URL } =
+    await import("../src/shared/config/public-api-url");
+  const canonical = "/uploads/a.png";
+  const alias = PUBLIC_API_URL + canonical;
+  const source = `![inline](${alias}) ![photo][asset] [download][asset]\n\n[asset]: <${alias}> "title"\n`;
+  assert.equal(
+    replaceDestinations(source, removeImageReferences(source, [canonical])),
+    `  [download][asset]\n\n[asset]: <${alias}> "title"\n`,
+  );
+  const recovered = replaceDestinations(
+    source,
+    replaceImageReference(source, canonical, "pending-upload:new"),
+  );
+  assert.equal(
+    recovered,
+    `![inline](pending-upload:new) ![photo](pending-upload:new "title") [download][asset]\n\n[asset]: <${alias}> "title"\n`,
+  );
+});
+
+test("shortcut and collapsed reference replacements preserve alt selection and shared definitions", async () => {
+  const { replaceImageReference, removeImageReferences } =
+    await import("../src/features/post-editor/lib/image-destinations");
+  for (const usage of ["![asset]", "![asset][]", "![asset][asset]"]) {
+    const source = `${usage} [download][asset]\n\n[asset]: /uploads/a.png 'title'`;
+    const changes = replaceImageReference(
+      source,
+      "/uploads/a.png",
+      "/uploads/b.png",
+    );
+    assert.equal(
+      replaceDestinations(source, changes),
+      `![asset](/uploads/b.png 'title') [download][asset]\n\n[asset]: /uploads/a.png 'title'`,
+    );
+    const state = EditorState.create({ doc: source, selection: { anchor: 3 } });
+    assert.equal(state.update({ changes }).state.selection.main.head, 3);
+    assert.equal(
+      replaceDestinations(
+        source,
+        removeImageReferences(source, ["/uploads/a.png"]),
+      ),
+      " [download][asset]\n\n[asset]: /uploads/a.png 'title'",
+    );
+  }
+});

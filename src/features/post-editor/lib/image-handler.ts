@@ -1,5 +1,6 @@
 import {
   imageDestinations,
+  imageReplacementChanges,
   replaceDestinations,
   incompleteOwnedImageIds,
 } from "./image-destinations";
@@ -74,11 +75,10 @@ export function resolvedImageChanges(
   )
     return [];
 
-  return imageDestinations(source).flatMap(({ from, to, url }) => {
-    if (!url.startsWith(PENDING_IMAGE_PREFIX)) return [];
-    const image = images.get(url.slice(PENDING_IMAGE_PREFIX.length));
+  return imageReplacementChanges(source, (url) => {
+    if (!url.startsWith(PENDING_IMAGE_PREFIX)) return undefined;
 
-    return image?.uploadedUrl ? [{ from, to, insert: image.uploadedUrl }] : [];
+    return images.get(url.slice(PENDING_IMAGE_PREFIX.length))?.uploadedUrl;
   });
 }
 export function resolvePreviewContent(
@@ -89,13 +89,11 @@ export function resolvePreviewContent(
 
   return replaceDestinations(
     source,
-    imageDestinations(source).flatMap(({ from, to, url }) => {
+    imageReplacementChanges(source, (url) => {
+      if (!url.startsWith(PENDING_IMAGE_PREFIX)) return undefined;
       const image = images.get(url.slice(PENDING_IMAGE_PREFIX.length));
-      const preview =
-        url.startsWith(PENDING_IMAGE_PREFIX) &&
-        (image?.uploadedUrl || image?.blobUrl);
 
-      return preview ? [{ from, to, insert: preview }] : [];
+      return image?.uploadedUrl || image?.blobUrl || undefined;
     }),
   );
 }

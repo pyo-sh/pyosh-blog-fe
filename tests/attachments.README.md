@@ -2,7 +2,7 @@
 
 Run from the client repository or issue worktree.
 
-- `pnpm test:attachments`: parser, destination ranges, queue concurrency/order, partial retries, cancellation/late results, incomplete fences, structured errors and XHR request/response validation.
+- `pnpm test:attachments`: parser, destination ranges, queue concurrency/order, partial retries, cancellation/late results, incomplete fences, shared image/link definitions, URL alias recovery, structured errors and XHR request/response validation.
 - `PLAYWRIGHT_CHANNEL=chrome pnpm test:attachments:browser`: local mock API; immediate 11-file uploads, 7-file partial failure, 6-file removal/undo, typing/tab changes, save lock/failure, >31-second fence, session thumbnail choices and no permanent-endpoint fallback.
 - `PLAYWRIGHT_CHANNEL=chrome ASSET_TEST_PROXY_PREFIX=/api pnpm test:attachments:browser`: same-origin browser proxy variant.
 - `PLAYWRIGHT_CHANNEL=chrome pnpm test:asset-url:browser`: existing editor/public rendering and permanent management upload regression.

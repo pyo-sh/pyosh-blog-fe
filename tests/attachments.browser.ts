@@ -392,3 +392,49 @@ test("save completion after leaving the editor refreshes assets without navigati
     await close(api);
   }
 });
+
+test("canonical aliases remove and recover shared reference images while preserving ordinary links and undo/redo", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi();
+  await start(api);
+  try {
+    await openEditor(page, context);
+    await attach(page, "alias", 1);
+    await expect.poll(() => source(page)).not.toContain("pending-upload:");
+    const alias = `${imageBase}/uploads/alias-0.png`;
+    const definition = `[asset]: <${alias}> "shared title"`;
+    const markdown = `![inline](${alias}) ![photo][asset] [download][asset]\n\n${definition}`;
+    const removed = `  [download][asset]\n\n${definition}`;
+    await editor(page).press("ControlOrMeta+a");
+    await page.keyboard.insertText(markdown);
+    await page.getByRole("button", { name: "첨부 제거", exact: true }).click();
+    await expect.poll(() => source(page)).toBe(removed);
+    await editor(page).press("ControlOrMeta+z");
+    await expect.poll(() => source(page)).toBe(markdown);
+    await editor(page).press("ControlOrMeta+Shift+z");
+    await expect.poll(() => source(page)).toBe(removed);
+    await editor(page).press("ControlOrMeta+z");
+    api.rejectBody("/uploads/alias-0.png");
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await page.getByRole("button", { name: "이 이미지 다시 선택" }).click();
+    await page
+      .locator('input[type="file"]')
+      .first()
+      .setInputFiles(files("recovered-alias", 1));
+    await expect
+      .poll(() => source(page))
+      .toBe(
+        `![inline](/uploads/recovered-alias-0.png) ![photo](/uploads/recovered-alias-0.png "shared title") [download][asset]\n\n${definition}`,
+      );
+    expect(api.calls).toHaveLength(2);
+    await page.getByRole("button", { name: "첨부 제거", exact: true }).click();
+    await expect.poll(() => source(page)).toBe(removed);
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect.poll(() => api.posts.length).toBe(1);
+    expect(api.posts[0].contentMd).toBe(removed);
+  } finally {
+    await close(api);
+  }
+});

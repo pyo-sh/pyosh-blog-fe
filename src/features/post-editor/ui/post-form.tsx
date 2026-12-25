@@ -8,6 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { isolateHistory } from "@codemirror/commands";
 import { Transaction } from "@codemirror/state";
 import { Icon } from "@iconify/react/offline";
 import archiveLinear from "@iconify-icons/solar/archive-linear";
@@ -30,6 +31,8 @@ import {
   replaceDestinations,
   imageDestinations,
   markerEditChanges,
+  removeImageReferences,
+  replaceImageReference,
 } from "../lib/image-destinations";
 import {
   AttachmentQueue,
@@ -728,15 +731,12 @@ function PostFormSession({
     const source = view?.state.doc.toString() ?? valuesRef.current.contentMd;
     // Removal is explicit, including a marker temporarily inside incomplete syntax.
     const image = queue.getSnapshot().get(id);
-    const changes = [
-      ...markerEditChanges(source, id, ""),
-      ...(image?.uploadedUrl
-        ? imageDestinations(source)
-            .filter(({ url }) => url === image.uploadedUrl)
-            .map(({ from, to }) => ({ from, to, insert: "" }))
-        : []),
-    ].sort((a, b) => a.from - b.from);
-    if (view) view.dispatch({ changes });
+    const changes = removeImageReferences(source, [
+      `pending-upload:${id}`,
+      ...(image?.uploadedUrl ? [image.uploadedUrl] : []),
+    ]);
+    if (view)
+      view.dispatch({ changes, annotations: isolateHistory.of("full") });
     else handleFieldChange("contentMd", replaceDestinations(source, changes));
     queue.remove(id);
   }
@@ -758,7 +758,8 @@ function PostFormSession({
     const view = editorRef.current;
     const source = view?.state.doc.toString() ?? valuesRef.current.contentMd;
     const changes = markerEditChanges(source, id, `pending-upload:${next.id}`);
-    if (view) view.dispatch({ changes });
+    if (view)
+      view.dispatch({ changes, annotations: isolateHistory.of("full") });
     else handleFieldChange("contentMd", replaceDestinations(source, changes));
     queue.remove(id);
   }
@@ -782,17 +783,18 @@ function PostFormSession({
       }
       const view = editorRef.current;
       const source = view?.state.doc.toString() ?? valuesRef.current.contentMd;
-      const targets = imageDestinations(source).filter(
-        ({ url }) => url === reference.url,
-      );
+      const targets = removeImageReferences(source, [reference.url]);
       if (!targets.length) return;
       const image = file ? queue.add(file) : undefined;
-      const changes = targets.map(({ from, to }) => ({
-        from,
-        to,
-        insert: image ? `pending-upload:${image.id}` : "",
-      }));
-      if (view) view.dispatch({ changes });
+      const changes = image
+        ? replaceImageReference(
+            source,
+            reference.url,
+            `pending-upload:${image.id}`,
+          )
+        : removeImageReferences(source, [reference.url]);
+      if (view)
+        view.dispatch({ changes, annotations: isolateHistory.of("full") });
       else handleFieldChange("contentMd", replaceDestinations(source, changes));
     }
     setInvalidReferences((current) =>
