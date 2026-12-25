@@ -5,23 +5,21 @@ import { Icon } from "@iconify/react/offline";
 import clipboardLinear from "@iconify-icons/solar/clipboard-linear";
 import galleryWideLinear from "@iconify-icons/solar/gallery-wide-linear";
 import linkMinimalistic2Linear from "@iconify-icons/solar/link-minimalistic-2-linear";
-import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
-import {
-  adminAssetKeys,
-  AssetPickerModal,
-  fetchAssetCategories,
-  findAssetCategoryByKey,
-  getInitialAssetDisplayName,
-  uploadAssets,
-} from "@entities/asset";
+import type { PendingImage } from "../lib/image-handler";
+import type { Asset } from "@entities/asset";
+import { AssetPickerModal } from "@entities/asset";
 import { normalizeAssetUrl, toCanonicalAssetUrl } from "@shared/lib/asset-url";
 import { cn } from "@shared/lib/style-utils";
-import { Spinner } from "@shared/ui/libs";
 
 interface ThumbnailUploaderProps {
   value: string;
   onChange: (value: string) => void;
+  onFile: (file: File) => void;
+  attachment?: PendingImage;
+  onCancelUpload: () => void;
+  onRetry: () => void;
+  sessionAssets?: Asset[];
 }
 
 const ALLOWED_IMAGE_TYPES = new Set([
@@ -37,44 +35,30 @@ function isValidImage(file: File): boolean {
   return ALLOWED_IMAGE_TYPES.has(file.type) && file.size <= MAX_FILE_SIZE;
 }
 
-export function ThumbnailUploader({ value, onChange }: ThumbnailUploaderProps) {
+export function ThumbnailUploader({
+  value,
+  onChange,
+  onFile,
+  attachment,
+  onCancelUpload,
+  onRetry,
+  sessionAssets,
+}: ThumbnailUploaderProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isAwaitingPaste, setIsAwaitingPaste] = useState(false);
-  const [pendingFile, setPendingFile] = useState<File | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const pendingFile = attachment?.file;
+  const previewUrl = attachment?.blobUrl;
   const [urlDraft, setUrlDraft] = useState(value);
   const [showUrlInput, setShowUrlInput] = useState(false);
-  const [isUploading, setIsUploading] = useState(false);
+  const isUploading =
+    Boolean(attachment) &&
+    ["pending", "uploading", "waiting"].includes(attachment?.status ?? "");
   const [isPickerOpen, setIsPickerOpen] = useState(false);
-  const categoriesQuery = useQuery({
-    queryKey: adminAssetKeys.categories(),
-    queryFn: fetchAssetCategories,
-  });
-  const thumbnailCategoryId = findAssetCategoryByKey(
-    categoriesQuery.data ?? [],
-    "thumbnail",
-  )?.id;
-
   useEffect(() => {
     setUrlDraft(value);
   }, [value]);
-
-  useEffect(() => {
-    if (!pendingFile) {
-      setPreviewUrl(null);
-
-      return;
-    }
-
-    const nextPreviewUrl = URL.createObjectURL(pendingFile);
-    setPreviewUrl(nextPreviewUrl);
-
-    return () => {
-      URL.revokeObjectURL(nextPreviewUrl);
-    };
-  }, [pendingFile]);
 
   useEffect(() => {
     if (!isAwaitingPaste) {
@@ -113,7 +97,8 @@ export function ThumbnailUploader({ value, onChange }: ThumbnailUploaderProps) {
         return;
       }
 
-      setPendingFile(imageFile);
+      event.preventDefault();
+      onFile(imageFile);
       setIsAwaitingPaste(false);
     };
 
@@ -126,9 +111,9 @@ export function ThumbnailUploader({ value, onChange }: ThumbnailUploaderProps) {
       window.removeEventListener("pointerdown", handlePointerDown);
       window.removeEventListener("paste", handlePaste);
     };
-  }, [isAwaitingPaste]);
+  }, [isAwaitingPaste, onFile]);
 
-  async function uploadFile(file: File) {
+  function uploadFile(file: File) {
     if (!isValidImage(file)) {
       toast.error(
         "JPEG, PNG, GIF, WebP, SVG 형식의 10MB 이하 이미지만 가능합니다.",
@@ -136,24 +121,7 @@ export function ThumbnailUploader({ value, onChange }: ThumbnailUploaderProps) {
 
       return;
     }
-
-    setIsUploading(true);
-
-    try {
-      const [asset] = await uploadAssets([file], undefined, [
-        {
-          displayName: getInitialAssetDisplayName(file.name),
-          categoryId: thumbnailCategoryId,
-        },
-      ]);
-      onChange(toCanonicalAssetUrl(asset.url));
-      setPendingFile(null);
-      toast.success("썸네일을 업로드했습니다.");
-    } catch {
-      toast.error("썸네일 업로드에 실패했습니다.");
-    } finally {
-      setIsUploading(false);
-    }
+    onFile(file);
   }
 
   return (
@@ -165,7 +133,6 @@ export function ThumbnailUploader({ value, onChange }: ThumbnailUploaderProps) {
             setIsAwaitingPaste(false);
             setIsPickerOpen(true);
           }}
-          disabled={isUploading}
           className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap leading-none rounded-xl border border-border-3 px-3 text-[11px] font-medium text-text-2 transition-colors hover:border-border-2 hover:text-text-1 disabled:cursor-not-allowed disabled:opacity-60"
         >
           <Icon icon={galleryWideLinear} width="14" aria-hidden="true" />
@@ -196,7 +163,6 @@ export function ThumbnailUploader({ value, onChange }: ThumbnailUploaderProps) {
           type="button"
           onClick={() => {
             onChange("");
-            setPendingFile(null);
           }}
           className="inline-flex h-9 shrink-0 items-center whitespace-nowrap leading-none rounded-xl border border-negative-1/20 px-3 text-[11px] font-medium text-negative-1 transition-colors hover:bg-negative-1/10"
         >
@@ -247,7 +213,7 @@ export function ThumbnailUploader({ value, onChange }: ThumbnailUploaderProps) {
         {previewUrl || value ? (
           // eslint-disable-next-line @next/next/no-img-element -- arbitrary remote hosts are allowed for admin preview
           <img
-            src={previewUrl ?? normalizeAssetUrl(value)}
+            src={previewUrl || normalizeAssetUrl(value)}
             alt="썸네일 미리보기"
             className="max-h-44 rounded-[0.85rem] object-cover shadow-[0px_18px_40px_0px_rgba(0,0,0,0.08)]"
           />
@@ -273,19 +239,18 @@ export function ThumbnailUploader({ value, onChange }: ThumbnailUploaderProps) {
           {pendingFile ? (
             <button
               type="button"
-              onClick={() => void uploadFile(pendingFile)}
+              onClick={onRetry}
               disabled={isUploading}
               className="inline-flex h-9 items-center gap-2 rounded-xl bg-primary-1 px-3 text-[11px] font-semibold text-white transition-opacity disabled:opacity-60"
             >
-              {isUploading ? <Spinner size="sm" /> : null}
-              업로드
+              {isUploading ? `전송 중 ${attachment?.progress ?? 0}%` : "재시도"}
             </button>
           ) : null}
           {pendingFile || isAwaitingPaste ? (
             <button
               type="button"
               onClick={() => {
-                setPendingFile(null);
+                onCancelUpload();
                 setIsAwaitingPaste(false);
               }}
               className="rounded-[0.8rem] border border-border-3 px-3 py-2 text-xs font-medium text-text-2 transition-colors hover:border-border-2 hover:text-text-1"
@@ -313,9 +278,9 @@ export function ThumbnailUploader({ value, onChange }: ThumbnailUploaderProps) {
       <AssetPickerModal
         isOpen={isPickerOpen}
         onClose={() => setIsPickerOpen(false)}
+        sessionAssets={sessionAssets}
         onSelect={(url) => {
           onChange(toCanonicalAssetUrl(url));
-          setPendingFile(null);
           setIsAwaitingPaste(false);
           setIsPickerOpen(false);
           toast.success("에셋 갤러리에서 썸네일을 선택했습니다.");

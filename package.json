@@ -15,7 +15,10 @@
     "test:asset-url:browser": "playwright test --config tests/asset-url.playwright.config.ts",
     "test:markdown": "tsx --test tests/markdown.test.ts",
     "test:post-summary": "pnpm build && tsx --tsconfig tests/tsconfig.json --test tests/post-summary.test.ts",
-    "storybook": "storybook dev -p 6006"
+    "storybook": "storybook dev -p 6006",
+    "test:attachments": "tsx --tsconfig tests/tsconfig.json --test tests/attachments.test.ts",
+    "test:attachments:browser": "playwright test --config tests/attachments.playwright.config.ts",
+    "test:attachments:integration": "playwright test --config tests/attachments-real.playwright.config.ts"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.1",
@@ -67,6 +70,7 @@
     "@tailwindcss/postcss": "^4.1.18",
     "@tailwindcss/typography": "^0.5.19",
     "@types/hast": "^3.0.4",
+    "@types/mdast": "^4.0.4",
     "@types/node": "^18.11.9",
     "@types/react": "^18.3.28",
     "@types/react-dom": "^18.3.7",

@@ -106,6 +106,7 @@ function getContentAttributes(
 }
 
 interface MarkdownEditorProps {
+  readOnly?: boolean;
   value: string;
   onChange: (value: string) => void;
   onBlur?: (value: string) => void;
@@ -130,6 +131,7 @@ interface MarkdownEditorProps {
 }
 
 export function MarkdownEditor({
+  readOnly = false,
   value,
   onChange,
   onBlur,
@@ -147,6 +149,7 @@ export function MarkdownEditor({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const placeholderCompartmentRef = useRef(new Compartment());
   const contentAttributesCompartmentRef = useRef(new Compartment());
+  const editableCompartmentRef = useRef(new Compartment());
   const onChangeRef = useRef(onChange);
   const onBlurRef = useRef(onBlur);
   const onEditorReadyRef = useRef(onEditorReady);
@@ -165,6 +168,10 @@ export function MarkdownEditor({
     if (!containerRef.current) return;
 
     const extensions = [
+      editableCompartmentRef.current.of([
+        EditorState.readOnly.of(readOnly),
+        EditorView.editable.of(!readOnly),
+      ]),
       lineNumbers(),
       highlightActiveLineGutter(),
       highlightActiveLine(),
@@ -202,7 +209,8 @@ export function MarkdownEditor({
         blur: (_event, view) => {
           onBlurRef.current?.(view.state.doc.toString());
         },
-        drop: (event) => {
+        drop: (event, view) => {
+          if (view.state.readOnly) return true;
           if (!onImageFilesRef.current) {
             return false;
           }
@@ -216,11 +224,18 @@ export function MarkdownEditor({
           }
 
           event.preventDefault();
+          const position = view.posAtCoords({
+            x: event.clientX,
+            y: event.clientY,
+          });
+          if (position !== null)
+            view.dispatch({ selection: { anchor: position } });
           onImageFilesRef.current?.(files);
 
           return true;
         },
-        paste: (event) => {
+        paste: (event, view) => {
+          if (view.state.readOnly) return true;
           if (!onImageFilesRef.current) {
             return false;
           }
@@ -263,6 +278,15 @@ export function MarkdownEditor({
       setEditorView(null);
     };
   }, []);
+
+  useEffect(() => {
+    editorView?.dispatch({
+      effects: editableCompartmentRef.current.reconfigure([
+        EditorState.readOnly.of(readOnly),
+        EditorView.editable.of(!readOnly),
+      ]),
+    });
+  }, [editorView, readOnly]);
 
   useEffect(() => {
     if (!editorView) return;

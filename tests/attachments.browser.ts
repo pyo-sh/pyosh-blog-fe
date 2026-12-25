@@ -1,0 +1,296 @@
+import { expect, test, type Page, type BrowserContext } from "@playwright/test";
+import {
+  mockApi,
+  configureProxy,
+  files,
+  expectDecoded,
+  appUrl,
+  category,
+} from "./asset-test-helpers";
+
+async function openEditor(page: Page, context: BrowserContext) {
+  await configureProxy(context);
+  await context.addCookies([{ name: "sessionId", value: "test", url: appUrl }]);
+  await page.goto("/manage/posts/new");
+  await page
+    .getByRole("textbox", { name: "제목", exact: true })
+    .fill("Immediate attachments");
+  await page.getByRole("button", { name: "카테고리", exact: true }).click();
+  await page.getByRole("option", { name: category.name }).click();
+}
+async function attach(page: Page, prefix: string, count: number) {
+  await page.getByRole("button", { name: "이미지 삽입", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "이미지 삽입" })
+    .locator('input[type="file"]')
+    .setInputFiles(files(prefix, count));
+}
+async function start(api: ReturnType<typeof mockApi>) {
+  await new Promise<void>((resolve, reject) =>
+    api.server.listen(6212, "127.0.0.1", resolve).once("error", reject),
+  );
+}
+async function close(api: ReturnType<typeof mockApi>) {
+  await new Promise<void>((resolve) => api.server.close(() => resolve()));
+}
+function editor(page: Page) {
+  return page.locator(".cm-content");
+}
+async function source(page: Page) {
+  return page.locator('textarea[name="contentMd"]').inputValue();
+}
+
+test("11 files upload before save, cap concurrency, preserve typing/tab switches and reuse URLs after save failure", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi({ delayMs: 500, saveDelayMs: 500 });
+  await start(api);
+  try {
+    await openEditor(page, context);
+    await attach(page, "eleven", 11);
+    await expect.poll(() => api.calls.length).toBeGreaterThanOrEqual(3);
+    await editor(page).press("End");
+    await page.keyboard.insertText("\nlatest typing");
+    await page
+      .getByRole("textbox", { name: "제목", exact: true })
+      .fill("Edited during uploads");
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect(
+      page.getByText("첨부가 완료되지 않았습니다.", { exact: false }),
+    ).toBeVisible();
+    expect(api.saveAttempts).toBe(0);
+    await page.getByRole("button", { name: "정보", exact: true }).click();
+    await expect.poll(() => api.calls.length).toBe(11);
+    await expect.poll(() => api.assets.length).toBe(11);
+    await page
+      .getByRole("button", { name: "전체", exact: true })
+      .first()
+      .click();
+    await expect.poll(() => source(page)).not.toContain("pending-upload:");
+    const markdown = await source(page);
+    expect(markdown).toContain("latest typing");
+    expect(markdown.match(/\/uploads\/eleven-\d+\.png/g)).toEqual(
+      Array.from({ length: 11 }, (_, i) => `/uploads/eleven-${i}.png`),
+    );
+    expect(api.maxActive).toBeLessThanOrEqual(3);
+    expect(api.calls.every((batch) => batch.length === 1)).toBe(true);
+    api.failSave();
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect(
+      page.getByRole("textbox", { name: "제목", exact: true }),
+    ).toBeDisabled();
+    await expect(editor(page)).toHaveAttribute("contenteditable", "false");
+    await expect(
+      page.getByText("post save failed", { exact: true }),
+    ).toBeVisible();
+    expect(await source(page)).toBe(markdown);
+    await expect(
+      page.getByRole("textbox", { name: "제목", exact: true }),
+    ).toHaveValue("Edited during uploads");
+    await page.getByRole("button", { name: "저장", exact: true }).dblclick();
+    await expect.poll(() => api.posts.length).toBe(1);
+    expect(api.saveAttempts).toBe(2);
+    expect(api.calls).toHaveLength(11);
+    expect(api.posts[0].contentMd).toBe(markdown);
+  } finally {
+    await close(api);
+  }
+});
+
+test("7 files retry only one failed attachment; current-session temporary assets can be picked as thumbnail", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi({ failNames: new Set(["mixed-3.png"]) });
+  await start(api);
+  try {
+    await openEditor(page, context);
+    await attach(page, "mixed", 7);
+    await expect(
+      page.getByText("retry this file", { exact: true }),
+    ).toBeVisible();
+    await expect.poll(() => api.assets.length).toBe(6);
+    await page.getByRole("button", { name: "보관", exact: true }).click();
+    expect(api.saveAttempts).toBe(0);
+    await page.getByRole("button", { name: "재시도", exact: true }).click();
+    await expect.poll(() => api.assets.length).toBe(7);
+    await expect.poll(() => source(page)).not.toContain("pending-upload:");
+    expect(
+      api.calls.flat().filter((name) => name === "mixed-3.png"),
+    ).toHaveLength(2);
+    expect(api.calls).toHaveLength(8);
+    await page
+      .getByRole("button", { name: "에셋 갤러리", exact: true })
+      .click();
+    const picker = page.getByRole("dialog", { name: "에셋 선택" });
+    const session = picker.getByRole("region", { name: "현재 글 첨부" });
+    await expect(session).toBeVisible();
+    await session.getByRole("button", { name: /mixed-0.png/ }).click();
+    await picker.getByRole("button", { name: "선택", exact: true }).click();
+    await expectDecoded(page.getByAltText("썸네일 미리보기"), 1);
+    await page.getByRole("button", { name: "보관", exact: true }).click();
+    await expect.poll(() => api.posts.length).toBe(1);
+    expect(api.posts[0].status).toBe("archived");
+    expect(api.posts[0].thumbnailUrl).toBe("/uploads/mixed-0.png");
+  } finally {
+    await close(api);
+  }
+});
+
+test("unfinished fence retains an attachment beyond 31 seconds and resolves when syntax returns", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi({ delayMs: 100 });
+  await start(api);
+  try {
+    await openEditor(page, context);
+    await attach(page, "fence", 1);
+    await editor(page).press("ControlOrMeta+Home");
+    await page.keyboard.insertText("```\n");
+    await page.waitForTimeout(31_100);
+    expect(await source(page)).toContain("pending-upload:");
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    expect(api.saveAttempts).toBe(0);
+    await editor(page).press("ControlOrMeta+Home");
+    await editor(page).press("Delete");
+    await editor(page).press("Delete");
+    await editor(page).press("Delete");
+    await editor(page).press("Delete");
+    await expect.poll(() => source(page)).toContain("/uploads/fence-0.png");
+    expect(api.calls).toHaveLength(1);
+  } finally {
+    await close(api);
+  }
+});
+
+test("thumbnail replacement cancels late upload; paste/drop start independent uploads; missing temporary endpoint never falls back", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi({ delayMs: 500, temporaryStatus: 404 });
+  await start(api);
+  try {
+    await openEditor(page, context);
+    await attach(page, "unsupported", 1);
+    await expect(
+      page.getByText("temporary endpoint unavailable", { exact: true }),
+    ).toBeVisible();
+    expect(api.calls).toHaveLength(1);
+    await page
+      .getByRole("button", { name: "발행", exact: true })
+      .last()
+      .click();
+    await page
+      .getByRole("dialog", { name: "게시글 발행 확인" })
+      .getByRole("button", { name: "발행", exact: true })
+      .click();
+    expect(api.saveAttempts).toBe(0);
+    await page
+      .getByRole("dialog", { name: "게시글 발행 확인" })
+      .getByRole("button", { name: "취소", exact: true })
+      .click();
+    await page.getByRole("button", { name: "첨부 제거", exact: true }).click();
+    await page.getByRole("button", { name: "정보", exact: true }).click();
+    await page
+      .locator('input[type="file"]')
+      .last()
+      .setInputFiles(files("thumbnail", 1));
+    await expect.poll(() => api.calls.length).toBe(2);
+    await page.getByRole("button", { name: "URL", exact: true }).click();
+    await page
+      .getByRole("textbox", { name: "썸네일 URL" })
+      .fill("https://example.com/replacement.png");
+    await page.waitForTimeout(700);
+    await expect(page.getByRole("textbox", { name: "썸네일 URL" })).toHaveValue(
+      "https://example.com/replacement.png",
+    );
+    await page
+      .getByRole("button", { name: "전체", exact: true })
+      .first()
+      .click();
+    for (const kind of ["paste", "drop"]) {
+      await editor(page).evaluate((element, kind) => {
+        const data = new DataTransfer();
+        data.items.add(new File(["png"], `${kind}.png`, { type: "image/png" }));
+        element.dispatchEvent(
+          kind === "paste"
+            ? new ClipboardEvent("paste", {
+                clipboardData: data,
+                bubbles: true,
+                cancelable: true,
+              })
+            : new DragEvent("drop", {
+                dataTransfer: data,
+                bubbles: true,
+                cancelable: true,
+              }),
+        );
+      }, kind);
+    }
+    await expect.poll(() => api.calls.length).toBe(4);
+    expect(api.calls.flat()).toEqual(
+      expect.arrayContaining(["paste.png", "drop.png"]),
+    );
+  } finally {
+    await close(api);
+  }
+});
+
+test("deleting six markers aborts uploads, ignores late results, and undo offers reselection without duplicate uploads", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi({ delayMs: 700 });
+  await start(api);
+  try {
+    await openEditor(page, context);
+    await attach(page, "deleted", 6);
+    await expect.poll(() => api.calls.length).toBe(3);
+    await editor(page).press("ControlOrMeta+a");
+    await editor(page).press("Backspace");
+    await expect.poll(() => source(page)).toBe("");
+    await page.waitForTimeout(900);
+    expect(await source(page)).toBe("");
+    expect(api.calls).toHaveLength(3);
+    await editor(page).press("ControlOrMeta+z");
+    await expect.poll(() => source(page)).toContain("pending-upload:");
+    await expect(
+      page.getByRole("button", { name: "파일 다시 선택", exact: true }),
+    ).toHaveCount(6);
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    expect(api.saveAttempts).toBe(0);
+    expect(api.calls).toHaveLength(3);
+  } finally {
+    await close(api);
+  }
+});
+
+test("reload confirms unsaved changes and does not claim to recover local attachments", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi({ delayMs: 500 });
+  await start(api);
+  try {
+    await openEditor(page, context);
+    await attach(page, "reload", 1);
+    await expect(
+      page.getByText("첨부 전송과 글 저장은 별개입니다.", { exact: false }),
+    ).toBeVisible();
+    const dialogPromise = page.waitForEvent("dialog");
+    const navigation = page.reload();
+    const dialog = await dialogPromise;
+    expect(dialog.type()).toBe("beforeunload");
+    await dialog.accept();
+    await navigation;
+    await expect(
+      page.getByRole("textbox", { name: "제목", exact: true }),
+    ).toHaveValue("");
+    expect(await source(page)).toBe("");
+    expect(api.posts).toHaveLength(0);
+  } finally {
+    await close(api);
+  }
+});
