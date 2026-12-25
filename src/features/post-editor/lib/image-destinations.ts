@@ -45,7 +45,15 @@ export function analyzeImageSource(source: string): ImageSourceAnalysis {
       let excluded = false;
       for (; node.parent; node = node.parent) {
         if (
-          ["Image", "Link", "InlineCode", "LinkReference"].includes(node.name)
+          [
+            "Image",
+            "Link",
+            "InlineCode",
+            "CodeBlock",
+            "HTMLBlock",
+            "HTMLTag",
+            "LinkReference",
+          ].includes(node.name)
         )
           excluded = true;
         if (node.name === "FencedCode") {
@@ -54,8 +62,17 @@ export function analyzeImageSource(source: string): ImageSourceAnalysis {
       }
       const lineStart = source.lastIndexOf("\n", from) + 1;
       const opener = source.lastIndexOf("![", from);
+      let escapes = 0;
+      for (
+        let index = opener - 1;
+        index >= 0 && source[index] === "\\";
+        index--
+      )
+        escapes++;
       const imageDestination =
-        opener >= 0 && /!\[[\s\S]*\]\(\s*<?$/.test(source.slice(opener, from));
+        opener >= 0 &&
+        escapes % 2 === 0 &&
+        /!\[[\s\S]*\]\(\s*<?$/.test(source.slice(opener, from));
       const referenceDestination = /^\s{0,3}\[[^\]]+\]:\s*<?$/.test(
         source.slice(lineStart, from),
       );

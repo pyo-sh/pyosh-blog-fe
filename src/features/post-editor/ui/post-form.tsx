@@ -511,6 +511,15 @@ function PostFormSession({
     queryFn: () => fetchCategoriesAdmin(),
   });
 
+  const invalidateSavedPost = (id: number) =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: adminAssetKeys.all() }),
+      queryClient.invalidateQueries({ queryKey: adminPostKeys.all() }),
+      queryClient.invalidateQueries({ queryKey: adminPostKeys.detail(id) }),
+      queryClient.invalidateQueries({ queryKey: adminCategoryKeys.all() }),
+      queryClient.invalidateQueries({ queryKey: publicCategoryKeys.all() }),
+    ]);
+
   const mutation = useMutation({
     mutationFn: async (nextValues: PostFormValues) => {
       const payload = buildPayload(nextValues);
@@ -526,7 +535,11 @@ function PostFormSession({
       return createPost(payload);
     },
     onSuccess: async (post) => {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current) {
+        await invalidateSavedPost(post.id);
+
+        return;
+      }
       const persistedValues = mapPostToFormValues(post);
       valuesRef.current = persistedValues;
       setValues(persistedValues);
@@ -540,15 +553,7 @@ function PostFormSession({
         postId,
         signature: nextInitialSignature,
       };
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: adminAssetKeys.all() }),
-        queryClient.invalidateQueries({ queryKey: adminPostKeys.all() }),
-        queryClient.invalidateQueries({
-          queryKey: adminPostKeys.detail(post.id),
-        }),
-        queryClient.invalidateQueries({ queryKey: adminCategoryKeys.all() }),
-        queryClient.invalidateQueries({ queryKey: publicCategoryKeys.all() }),
-      ]);
+      await invalidateSavedPost(post.id);
       if (mountedRef.current) onSuccess?.(post);
     },
     onSettled: () => {
@@ -646,6 +651,9 @@ function PostFormSession({
   ) => {
     if (savingRef.current) return;
     if (key === "thumbnailUrl") {
+      setInvalidReferences((current) =>
+        current.filter((reference) => reference.field !== "thumbnailUrl"),
+      );
       if (thumbnailIdRef.current) queue.remove(thumbnailIdRef.current);
       thumbnailIdRef.current = null;
       setThumbnailId(null);
@@ -664,6 +672,9 @@ function PostFormSession({
       return;
     }
     try {
+      setInvalidReferences((current) =>
+        current.filter((reference) => reference.field !== "thumbnailUrl"),
+      );
       if (thumbnailIdRef.current) queue.remove(thumbnailIdRef.current);
       const image = queue.add(file, "thumbnail", {
         displayName: file.name.replace(/\.[^./\\]+$/, ""),
@@ -755,6 +766,11 @@ function PostFormSession({
   function repairReference(reference: InvalidAssetReference, file?: File) {
     if (savingRef.current) return;
     if (reference.field === "thumbnailUrl") {
+      if (
+        toCanonicalAssetUrl(valuesRef.current.thumbnailUrl.trim()) !==
+        toCanonicalAssetUrl(reference.url)
+      )
+        return;
       if (file) attachThumbnail(file);
       else handleFieldChange("thumbnailUrl", "");
     } else {

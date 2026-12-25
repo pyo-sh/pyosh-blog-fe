@@ -454,3 +454,61 @@ test("incomplete-marker recovery touches only destination ranges, leaving litera
     literals + `\`\`\`\n![image]()\n${token} prose example`,
   );
 });
+
+test("owned markers inside indented code are literal examples, not save blockers or recovery targets", async () => {
+  const { markerEditChanges } =
+    await import("../src/features/post-editor/lib/image-destinations");
+  const queue = new AttachmentQueue(async (_, id) => asset(id));
+  const image = queue.add(file());
+  await tick();
+  const source = `    ![code](pending-upload:${image.id})\n\n\t![code](pending-upload:${image.id})`;
+  assert.deepEqual(unresolvedImageIds(source, queue.getSnapshot()), []);
+  assert.deepEqual(markerEditChanges(source, image.id, ""), []);
+  assert.equal(resolvePreviewContent(source, queue.getSnapshot()), source);
+  queue.dispose();
+});
+
+test("cancel and retry during category preparation queues the intent until the canceled attempt releases its slot", async () => {
+  let prepared!: (id: number) => void;
+  let preparations = 0;
+  const calls: string[] = [];
+  const queue = new AttachmentQueue(
+    async (_, id) => {
+      calls.push(id);
+      return asset(id);
+    },
+    () =>
+      ++preparations === 1
+        ? new Promise((resolve) => {
+            prepared = resolve;
+          })
+        : Promise.resolve(2),
+  );
+  const image = queue.add(file(), "thumbnail");
+  await tick();
+  queue.cancel(image.id);
+  queue.retry(image.id);
+  assert.equal(queue.getSnapshot().get(image.id)?.status, "pending");
+  prepared(2);
+  await tick();
+  assert.deepEqual(calls, [image.id]);
+  assert.equal(queue.getSnapshot().get(image.id)?.status, "uploaded");
+  queue.dispose();
+});
+
+test("escaped incomplete image examples and raw HTML blocks keep owned literal markers untouched", async () => {
+  const { markerEditChanges } =
+    await import("../src/features/post-editor/lib/image-destinations");
+  const queue = new AttachmentQueue(async (_, id) => asset(id));
+  const image = queue.add(file());
+  await tick();
+  const token = `pending-upload:${image.id}`;
+  for (const source of [
+    `\\![literal](${token}`,
+    `<pre>\n![literal](${token})\n</pre>`,
+  ]) {
+    assert.deepEqual(unresolvedImageIds(source, queue.getSnapshot()), []);
+    assert.deepEqual(markerEditChanges(source, image.id, ""), []);
+  }
+  queue.dispose();
+});

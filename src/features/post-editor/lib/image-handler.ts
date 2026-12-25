@@ -195,8 +195,7 @@ export class AttachmentQueue {
     if (
       !image?.file ||
       image.requiresReselection ||
-      !["error", "canceled"].includes(image.status) ||
-      this.requests.has(id)
+      !["error", "canceled"].includes(image.status)
     )
       return;
     this.update(id, {

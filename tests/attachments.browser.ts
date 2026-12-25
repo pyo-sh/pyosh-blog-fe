@@ -5,6 +5,7 @@ import {
   files,
   expectDecoded,
   appUrl,
+  imageBase,
   category,
 } from "./asset-test-helpers";
 
@@ -321,6 +322,72 @@ test("an uploaded marker in an unfinished fence can be removed without changing 
     await expect.poll(() => api.posts.length).toBe(1);
     expect(api.posts[0].contentMd).toBe(literals + "```\n![remove-fence-0]()");
     expect(api.calls).toHaveLength(1);
+  } finally {
+    await close(api);
+  }
+});
+
+test("replacing an invalid thumbnail clears stale recovery controls and preserves the valid pending replacement", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi({ delayMs: 500 });
+  await start(api);
+  try {
+    await openEditor(page, context);
+    await page.getByRole("button", { name: "정보", exact: true }).click();
+    await page.getByRole("button", { name: "URL", exact: true }).click();
+    await page
+      .getByRole("textbox", { name: "썸네일 URL" })
+      .fill(`${imageBase}/uploads/stale.png`);
+    api.rejectThumbnail("/uploads/stale.png");
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect(
+      page.getByRole("button", { name: "이 참조 제거" }),
+    ).toBeVisible();
+    await page
+      .locator('input[type="file"]')
+      .last()
+      .setInputFiles(files("valid-thumbnail", 1));
+    await expect(
+      page.getByRole("button", { name: "이 참조 제거" }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "이 이미지 다시 선택" }),
+    ).toHaveCount(0);
+    await expect.poll(() => api.assets.length).toBe(1);
+    await expect(page.getByAltText("썸네일 미리보기")).toHaveAttribute(
+      "src",
+      `${imageBase}/uploads/valid-thumbnail-0.png`,
+    );
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect.poll(() => api.posts.length).toBe(1);
+    expect(api.posts[0].thumbnailUrl).toBe("/uploads/valid-thumbnail-0.png");
+    expect(api.calls).toHaveLength(1);
+  } finally {
+    await close(api);
+  }
+});
+
+test("save completion after leaving the editor refreshes assets without navigating away from the new screen", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi({ saveDelayMs: 1500 });
+  await start(api);
+  try {
+    await openEditor(page, context);
+    await attach(page, "late-save", 1);
+    await expect.poll(() => source(page)).not.toContain("pending-upload:");
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await page.getByRole("link", { name: "에셋", exact: true }).click();
+    await expect(page).toHaveURL(/\/manage\/assets$/);
+    await expect.poll(() => api.posts.length).toBe(1);
+    await expectDecoded(
+      page.locator(`img[src='${imageBase}/uploads/late-save-0.png']`),
+      1,
+    );
+    await expect(page).toHaveURL(/\/manage\/assets$/);
   } finally {
     await close(api);
   }

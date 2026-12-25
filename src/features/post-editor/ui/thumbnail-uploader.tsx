@@ -173,7 +173,8 @@ export function ThumbnailUploader({
       {showUrlInput ? (
         <div className="space-y-2">
           <input
-            type="url"
+            type="text"
+            inputMode="url"
             value={urlDraft}
             onChange={(event) => {
               const nextValue = event.target.value;
