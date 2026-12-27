@@ -639,6 +639,8 @@ test("undo of completion preserves the marker without an automatic undo loop and
       .toBe("![completion-undo-0](/uploads/completion-undo-0.png)");
     await editor(page).press("ControlOrMeta+z");
     await expect.poll(() => source(page)).toContain("<!-- pyosh-upload:");
+    await editor(page).press("ControlOrMeta+Home");
+    await page.keyboard.insertText("unrelated typing\n");
     await page.waitForTimeout(200);
     expect(await source(page)).toContain("<!-- pyosh-upload:");
     await page
@@ -646,8 +648,12 @@ test("undo of completion preserves the marker without an automatic undo loop and
       .click();
     await expect
       .poll(() => source(page))
-      .toBe("![completion-undo-0](/uploads/completion-undo-0.png)");
+      .toBe(
+        "unrelated typing\n![completion-undo-0](/uploads/completion-undo-0.png)",
+      );
     expect(api.calls).toHaveLength(1);
+    await editor(page).press("ControlOrMeta+z");
+    await expect.poll(() => source(page)).toContain("<!-- pyosh-upload:");
     await editor(page).press("ControlOrMeta+z");
     await expect.poll(() => source(page)).toContain("<!-- pyosh-upload:");
     await editor(page).press("ControlOrMeta+z");
@@ -708,6 +714,41 @@ test("an unterminated inline-code example cannot hide a later unresolved comment
       .toBe("`<!-- pyosh-upload:example`\n\n");
     await page.getByRole("button", { name: "저장", exact: true }).click();
     await expect.poll(() => api.posts.length).toBe(1);
+  } finally {
+    await close(api);
+  }
+});
+
+test("expired linked images recover without removing the enclosing link", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi({ delayMs: 300 });
+  await start(api);
+  try {
+    await openEditor(page, context);
+    const original =
+      '[![linked](/uploads/expired-linked.png "image title")](https://example.com "link title")';
+    await editor(page).click();
+    await page.keyboard.insertText(original);
+    api.rejectBody("/uploads/expired-linked.png");
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await page
+      .getByRole("button", { name: "이 이미지 다시 선택", exact: true })
+      .click();
+    await page
+      .locator('input[type="file"]')
+      .first()
+      .setInputFiles(files("linked-recovery", 1));
+    const repaired = original.replace(
+      "/uploads/expired-linked.png",
+      "/uploads/linked-recovery-0.png",
+    );
+    await expect.poll(() => source(page)).toBe(repaired);
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect.poll(() => api.posts.length).toBe(1);
+    expect(api.posts[0].contentMd).toBe(repaired);
+    expect(api.calls).toHaveLength(1);
   } finally {
     await close(api);
   }

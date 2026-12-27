@@ -54,18 +54,6 @@ export const uploadRanges: StateField<readonly UploadRange[]> =
     create: () => [],
     update(ranges, transaction) {
       let next = mapRanges(ranges, transaction.changes);
-      if (
-        transaction.docChanged &&
-        !transaction.isUserEvent("undo") &&
-        !transaction.isUserEvent("redo") &&
-        !transaction.annotation(uploadCompletion)
-      )
-        next = next.map((range) => {
-          const resumed = { ...range };
-          delete resumed.paused;
-
-          return resumed;
-        });
       for (const effect of transaction.effects)
         if (effect.is(setUploadRanges)) next = [...effect.value];
         else if (effect.is(restoreUploadRanges)) {
@@ -149,7 +137,6 @@ function isCommentContext(
     if (
       [
         "Image",
-        "Link",
         "LinkReference",
         "FencedCode",
         "CodeBlock",

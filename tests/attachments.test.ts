@@ -887,6 +887,10 @@ test("undo completion waits for explicit resume before reusing the uploaded resu
   );
   assert.equal(state.field(uploadRanges).length, 1);
   assert.deepEqual(completedUploadChanges(state, uploaded("pause")), []);
+  state = state.update({
+    changes: { from: 0, insert: "unrelated typing\n" },
+  }).state;
+  assert.deepEqual(completedUploadChanges(state, uploaded("pause")), []);
   state = state.update({ effects: resumeUploadCompletion.of("pause") }).state;
   assert.equal(completedUploadChanges(state, uploaded("pause")).length, 1);
 });
@@ -1018,6 +1022,29 @@ test("reserved comments are bounded within HTML comment nodes even with trailing
   assert.deepEqual(
     reservedUploadRanges(
       "<!-- normal example <!-- pyosh-upload:literal --> -->",
+    ),
+    [],
+  );
+});
+
+test("recovery completes images in link text while preserving the surrounding link and excluding link destinations", () => {
+  const source =
+    '[![raw [alt]](/uploads/expired.png "image title")](https://example.com/path "link title")';
+  let state = ownedState(source);
+  const targets = imageUploadTargets(source, "/uploads/expired.png");
+  assert.equal(targets.length, 1);
+  state = state.update(
+    replaceWithUploads(state, targets, [{ id: "linked" }]),
+  ).state;
+  const changes = completedUploadChanges(state, uploaded("linked"));
+  assert.equal(changes.length, 1);
+  assert.equal(
+    replaceDestinations(state.doc.toString(), changes),
+    source.replace("/uploads/expired.png", "/uploads/linked.png"),
+  );
+  assert.deepEqual(
+    reservedUploadRanges(
+      "[label](<!-- pyosh-upload:destination -->) [`<!-- pyosh-upload:code -->`](https://example.com)",
     ),
     [],
   );
