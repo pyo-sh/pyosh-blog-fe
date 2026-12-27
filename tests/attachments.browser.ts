@@ -657,3 +657,58 @@ test("undo of completion preserves the marker without an automatic undo loop and
     await close(api);
   }
 });
+
+test("undoing ordinary typing while an upload is active still applies its successful URL automatically", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi({ delayMs: 1500 });
+  await start(api);
+  try {
+    await openEditor(page, context);
+    await attach(page, "typing-undo", 1);
+    await editor(page).press("ControlOrMeta+End");
+    await page.keyboard.insertText("\nordinary typing");
+    await editor(page).press("ControlOrMeta+z");
+    await expect.poll(() => source(page)).not.toContain("ordinary typing");
+    await expect
+      .poll(() => source(page))
+      .toBe("![typing-undo-0](/uploads/typing-undo-0.png)");
+    await expect(
+      page.getByRole("button", { name: "본문에 반영", exact: true }),
+    ).toHaveCount(0);
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect.poll(() => api.posts.length).toBe(1);
+    expect(api.calls).toHaveLength(1);
+  } finally {
+    await close(api);
+  }
+});
+
+test("an unterminated inline-code example cannot hide a later unresolved comment from submission", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi();
+  await start(api);
+  try {
+    await openEditor(page, context);
+    await editor(page).click();
+    await page.keyboard.insertText(
+      "`<!-- pyosh-upload:example`\n\n<!-- pyosh-upload:abc -->",
+    );
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    expect(api.saveAttempts).toBe(0);
+    await page
+      .locator('[data-attachment-id="abc"]')
+      .getByRole("button", { name: "첨부 제거", exact: true })
+      .click();
+    await expect
+      .poll(() => source(page))
+      .toBe("`<!-- pyosh-upload:example`\n\n");
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect.poll(() => api.posts.length).toBe(1);
+  } finally {
+    await close(api);
+  }
+});

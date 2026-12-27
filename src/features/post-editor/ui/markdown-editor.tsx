@@ -31,7 +31,6 @@ import { markdownKeymap } from "../lib/markdown-commands";
 import { scrollSyncGeometryListener } from "../lib/scroll-sync";
 import {
   uploadRanges,
-  uploadCompletionPaused,
   type UploadEditorSession,
 } from "../lib/upload-placeholders";
 import { cn } from "@shared/lib/style-utils";
@@ -187,7 +186,6 @@ export function MarkdownEditor({
       closeBrackets(),
       history(),
       uploadRanges,
-      uploadCompletionPaused,
       indentOnInput(),
       syntaxHighlighting(defaultHighlightStyle),
       markdown({ base: markdownLanguage }),

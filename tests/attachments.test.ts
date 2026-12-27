@@ -632,7 +632,7 @@ test("a completed image cannot lend its opener to an unrelated unfinished ordina
 import { history, undo, redo, isolateHistory } from "@codemirror/commands";
 import {
   uploadRanges,
-  uploadCompletionPaused,
+  uploadCompletion,
   resumeUploadCompletion,
   uploadComment,
   replaceWithUploads,
@@ -645,7 +645,7 @@ import { imageUploadTargets } from "../src/features/post-editor/lib/image-destin
 function ownedState(source = "") {
   return EditorState.create({
     doc: source,
-    extensions: [uploadRanges, uploadCompletionPaused, history()],
+    extensions: [uploadRanges, history()],
   });
 }
 const uploaded = (id: string) =>
@@ -730,7 +730,10 @@ test("deletion drops ownership; undo restores it; redo removes it without adopti
     }),
   );
   assert.equal(state.field(uploadRanges).length, 1);
-  assert.equal(state.field(uploadCompletionPaused), true);
+  assert.equal(
+    state.field(uploadRanges).some((range) => range.paused),
+    false,
+  );
   assert(
     redo({
       state,
@@ -853,7 +856,10 @@ test("a deleted owned range maps through later typing and undo restores its exac
     }),
   );
   assert.equal(state.field(uploadRanges).length, 1);
-  assert.equal(state.field(uploadCompletionPaused), true);
+  assert.equal(
+    state.field(uploadRanges).some((range) => range.paused),
+    false,
+  );
 });
 
 test("reserved comment examples in image alt/title and raw HTML do not become recovery targets", () => {
@@ -869,7 +875,7 @@ test("undo completion waits for explicit resume before reusing the uploaded resu
   ).state;
   state = state.update({
     changes: completedUploadChanges(state, uploaded("pause")),
-    annotations: isolateHistory.of("full"),
+    annotations: [isolateHistory.of("full"), uploadCompletion.of(true)],
   }).state;
   assert(
     undo({
@@ -881,7 +887,7 @@ test("undo completion waits for explicit resume before reusing the uploaded resu
   );
   assert.equal(state.field(uploadRanges).length, 1);
   assert.deepEqual(completedUploadChanges(state, uploaded("pause")), []);
-  state = state.update({ effects: resumeUploadCompletion.of(null) }).state;
+  state = state.update({ effects: resumeUploadCompletion.of("pause") }).state;
   assert.equal(completedUploadChanges(state, uploaded("pause")).length, 1);
 });
 
@@ -918,4 +924,101 @@ test("undo of a multi-marker deletion restores every owned range at its position
   );
   assert.equal(state.doc.toString(), original);
   assert.deepEqual(state.field(uploadRanges), owned);
+});
+
+test("an unterminated literal example cannot consume a later reserved comment", () => {
+  const source = "`<!-- pyosh-upload:example`\n\n<!-- pyosh-upload:abc -->";
+  assert.deepEqual(
+    reservedUploadRanges(source).map(({ id }) => id),
+    ["abc"],
+  );
+  assert.deepEqual(
+    reservedUploadRanges(
+      "```md\n<!-- pyosh-upload:example\n```\n\n<!-- pyosh-upload:abc -->",
+    ).map(({ id }) => id),
+    ["abc"],
+  );
+});
+
+test("undo of ordinary typing during an active upload never pauses its completion", () => {
+  let state = ownedState();
+  state = state.update(
+    replaceWithUploads(state, [{ from: 0, to: 0 }], [{ id: "typing" }]),
+  ).state;
+  state = state.update({
+    changes: { from: state.doc.length, insert: "typed text" },
+    annotations: isolateHistory.of("full"),
+  }).state;
+  assert(
+    undo({
+      state,
+      dispatch: (transaction) => {
+        state = transaction.state;
+      },
+    }),
+  );
+  assert.equal(completedUploadChanges(state, uploaded("typing")).length, 1);
+});
+
+test("undoing one completion pauses only its restored range and other uploads can finish independently", () => {
+  let state = ownedState();
+  state = state.update(
+    replaceWithUploads(
+      state,
+      [{ from: 0, to: 0 }],
+      [{ id: "first" }, { id: "second" }],
+    ),
+  ).state;
+  state = state.update({
+    changes: completedUploadChanges(state, uploaded("first")),
+    annotations: [isolateHistory.of("full"), uploadCompletion.of(true)],
+  }).state;
+  assert(
+    undo({
+      state,
+      dispatch: (transaction) => {
+        state = transaction.state;
+      },
+    }),
+  );
+  assert.equal(
+    state.field(uploadRanges).find(({ id }) => id === "first")?.paused,
+    true,
+  );
+  assert.equal(
+    state.field(uploadRanges).find(({ id }) => id === "second")?.paused,
+    undefined,
+  );
+  const images = new Map([...uploaded("first"), ...uploaded("second")]);
+  const changes = completedUploadChanges(state, images);
+  assert.equal(changes.length, 1);
+  state = state.update({
+    changes,
+    annotations: [isolateHistory.of("full"), uploadCompletion.of(true)],
+  }).state;
+  assert.equal(
+    state.doc.toString(),
+    uploadComment("first") + "\n![a \\[b\\]](/uploads/second.png)",
+  );
+  assert.deepEqual(completedUploadChanges(state, images), []);
+});
+
+test("reserved comments are bounded within HTML comment nodes even with trailing prose and adjacent comments", () => {
+  const source =
+    "<!-- normal --> <!-- pyosh-upload:a --> after <!-- pyosh-upload:b -->";
+  const ranges = reservedUploadRanges(source);
+  assert.deepEqual(
+    ranges.map(({ id }) => id),
+    ["a", "b"],
+  );
+  assert.deepEqual(
+    ranges.map(({ from, to }) => source.slice(from, to)),
+    [uploadComment("a"), uploadComment("b")],
+  );
+  assert.deepEqual(
+    reservedUploadRanges(
+      "<!-- normal example <!-- pyosh-upload:literal --> -->",
+    ),
+    [],
+  );
 });

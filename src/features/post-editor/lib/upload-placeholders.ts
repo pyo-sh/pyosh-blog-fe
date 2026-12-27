@@ -2,6 +2,7 @@ import { invertedEffects, isolateHistory } from "@codemirror/commands";
 import { markdownLanguage } from "@codemirror/lang-markdown";
 import {
   EditorState,
+  Annotation,
   StateEffect,
   StateField,
   type ChangeDesc,
@@ -10,6 +11,7 @@ import type { PendingImage } from "./image-handler";
 import type { EditorView } from "@codemirror/view";
 
 export interface UploadRange {
+  paused?: boolean;
   imagePrefix?: string;
   imageSuffix?: string;
   id: string;
@@ -19,6 +21,8 @@ export interface UploadRange {
 export interface UploadEditorSession {
   state?: EditorState;
 }
+export const uploadCompletion = Annotation.define<boolean>();
+export const resumeUploadCompletion = StateEffect.define<string>();
 export const uploadComment = (id: string) => `<!-- pyosh-upload:${id} -->`;
 const mapRanges = (ranges: readonly UploadRange[], changes: ChangeDesc) =>
   ranges.map((range) => ({
@@ -36,6 +40,7 @@ interface DeletedUploadRange {
   range: UploadRange;
   anchor: number;
   offset: number;
+  pauseOnRestore: boolean;
 }
 const restoreUploadRanges = StateEffect.define<readonly DeletedUploadRange[]>({
   map: (ranges, changes) =>
@@ -49,17 +54,44 @@ export const uploadRanges: StateField<readonly UploadRange[]> =
     create: () => [],
     update(ranges, transaction) {
       let next = mapRanges(ranges, transaction.changes);
+      if (
+        transaction.docChanged &&
+        !transaction.isUserEvent("undo") &&
+        !transaction.isUserEvent("redo") &&
+        !transaction.annotation(uploadCompletion)
+      )
+        next = next.map((range) => {
+          const resumed = { ...range };
+          delete resumed.paused;
+
+          return resumed;
+        });
       for (const effect of transaction.effects)
         if (effect.is(setUploadRanges)) next = [...effect.value];
         else if (effect.is(restoreUploadRanges)) {
-          for (const { range, anchor, offset } of effect.value) {
+          for (const {
+            range,
+            anchor,
+            offset,
+            pauseOnRestore,
+          } of effect.value) {
             const from = transaction.changes.mapPos(anchor, -1) + offset;
             next.push({
               ...range,
+              ...(pauseOnRestore && transaction.isUserEvent("undo")
+                ? { paused: true }
+                : {}),
               from,
               to: from + uploadComment(range.id).length,
             });
           }
+        } else if (effect.is(resumeUploadCompletion)) {
+          next = next.map((range) => {
+            if (range.id !== effect.value) return range;
+            const { paused: _paused, ...resumed } = range;
+
+            return resumed;
+          });
         }
 
       return next.filter(
@@ -95,25 +127,17 @@ export const uploadRanges: StateField<readonly UploadRange[]> =
               }
             });
 
-            return { range, anchor, offset };
+            return {
+              range,
+              anchor,
+              offset,
+              pauseOnRestore: transaction.annotation(uploadCompletion) === true,
+            };
           });
 
         return removed.length ? [restoreUploadRanges.of(removed)] : [];
       }),
   });
-
-export const resumeUploadCompletion = StateEffect.define<null>();
-export const uploadCompletionPaused = StateField.define<boolean>({
-  create: () => false,
-  update(value, transaction) {
-    if (transaction.effects.some((effect) => effect.is(resumeUploadCompletion)))
-      return false;
-    // Undo of completion is an intentional editing action. Do not immediately
-    // reapply it and trap the user in the same undo event.
-
-    return transaction.docChanged ? transaction.isUserEvent("undo") : value;
-  },
-});
 
 function isCommentContext(
   tree: ReturnType<typeof markdownLanguage.parser.parse>,
@@ -144,14 +168,23 @@ export function reservedUploadRanges(source: string): UploadRange[] {
   if (!source.includes("<!-- pyosh-upload:")) return [];
   const ranges: UploadRange[] = [];
   const tree = markdownLanguage.parser.parse(source);
-  for (const match of source.matchAll(/<!-- pyosh-upload:([\s\S]*?)-->/g)) {
-    if (isCommentContext(tree, match.index!))
-      ranges.push({
-        id: match[1].trim(),
-        from: match.index!,
-        to: match.index! + match[0].length,
-      });
-  }
+  const cursor = tree.cursor();
+  do {
+    if (
+      !["Comment", "CommentBlock"].includes(cursor.name) ||
+      !isCommentContext(tree, cursor.from)
+    )
+      continue;
+    // Parse each actual comment separately. A literal opener in inline code
+    // cannot consume a later comment and hide its unresolved attachment.
+    const text = source.slice(cursor.from, cursor.to);
+    for (const match of text.matchAll(/<!--([\s\S]*?)-->/g)) {
+      const reserved = /^ pyosh-upload:([\s\S]*)$/.exec(match[1]);
+      if (!reserved) continue;
+      const from = cursor.from + match.index!;
+      ranges.push({ id: reserved[1].trim(), from, to: from + match[0].length });
+    }
+  } while (cursor.next());
 
   return ranges;
 }
@@ -173,19 +206,19 @@ export function completedUploadChanges(
   images: ReadonlyMap<string, PendingImage>,
 ) {
   const owned = state.field(uploadRanges);
-  if (
-    state.field(uploadCompletionPaused, false) ||
-    !owned.length ||
-    !images.size
-  )
-    return [];
+  if (!owned.length || !images.size) return [];
   const source = state.doc.toString();
   const tree = markdownLanguage.parser.parse(source);
 
   return owned
     .flatMap((range) => {
       const image = images.get(range.id);
-      if (!image?.uploadedUrl || !isCommentContext(tree, range.from)) return [];
+      if (
+        range.paused ||
+        !image?.uploadedUrl ||
+        !isCommentContext(tree, range.from)
+      )
+        return [];
       const alt = image.alt
         .replace(/[\\\[\]]/g, "\\$&")
         .replace(/[\r\n]/g, " ");

@@ -48,7 +48,7 @@ import {
   pendingUploadRanges,
   replaceWithUploads,
   uploadRanges,
-  uploadCompletionPaused,
+  uploadCompletion,
   resumeUploadCompletion,
   type UploadEditorSession,
 } from "../lib/upload-placeholders";
@@ -485,7 +485,7 @@ function PostFormSession({
     // must work immediately without requiring the user to mount the editor first.
     uploadSession.current.state ??= EditorState.create({
       doc: valuesRef.current.contentMd,
-      extensions: [uploadRanges, uploadCompletionPaused, history()],
+      extensions: [uploadRanges, history()],
     });
 
     return uploadSession.current.state;
@@ -537,7 +537,7 @@ function PostFormSession({
       if (changes.length)
         applyAttachmentEdit({
           changes,
-          annotations: isolateHistory.of("full"),
+          annotations: [isolateHistory.of("full"), uploadCompletion.of(true)],
         });
     }
     const thumbnail = thumbnailIdRef.current
@@ -1089,7 +1089,7 @@ function PostFormSession({
                         type="button"
                         onClick={() => {
                           applyAttachmentEdit({
-                            effects: resumeUploadCompletion.of(null),
+                            effects: resumeUploadCompletion.of(id),
                           });
                           const state = attachmentState();
                           if (state) {
@@ -1100,7 +1100,10 @@ function PostFormSession({
                             if (changes.length)
                               applyAttachmentEdit({
                                 changes,
-                                annotations: isolateHistory.of("full"),
+                                annotations: [
+                                  isolateHistory.of("full"),
+                                  uploadCompletion.of(true),
+                                ],
                               });
                             else
                               toast.error(
