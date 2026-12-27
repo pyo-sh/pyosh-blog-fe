@@ -564,6 +564,7 @@ function PostFormSession({
     },
     onError: (error) => {
       if (!mountedRef.current) return;
+      setShowPublishConfirm(false);
       if (error instanceof ApiResponseError && error.invalidReferences) {
         setInvalidReferences(error.invalidReferences);
         setSubmitError(
@@ -817,6 +818,11 @@ function PostFormSession({
     setShowImageGallery(false);
   }
 
+  function rejectSubmission(message: string) {
+    setSubmitError(message);
+    setShowPublishConfirm(false);
+  }
+
   function submitWithIntent(intent: SubmitIntent) {
     if (savingRef.current) return;
     const latest = valuesRef.current;
@@ -828,9 +834,17 @@ function PostFormSession({
       ? queue.getSnapshot().get(thumbnailIdRef.current)
       : undefined;
     if (unresolved.length || (thumbnail && thumbnail.status !== "uploaded")) {
-      setSubmitError(
+      rejectSubmission(
         "첨부가 완료되지 않았습니다. 이미지 전송을 기다리거나 재시도·파일 재선택·제거 후 저장하세요.",
       );
+
+      return;
+    }
+    if (/^pending-upload:/i.test(latest.thumbnailUrl.trim())) {
+      rejectSubmission(
+        "썸네일에 미완료 첨부 주소가 남아 있습니다. 정보 탭에서 파일을 다시 선택하거나 URL을 교체·삭제한 뒤 저장하세요.",
+      );
+      setActiveTab("info");
 
       return;
     }
@@ -851,31 +865,31 @@ function PostFormSession({
     };
 
     if (nextValues.categoryId === null) {
-      setSubmitError("카테고리를 선택하세요.");
+      rejectSubmission("카테고리를 선택하세요.");
 
       return;
     }
 
     if (!nextValues.title.trim()) {
-      setSubmitError("제목을 입력하세요.");
+      rejectSubmission("제목을 입력하세요.");
 
       return;
     }
 
     if (nextValues.title.trim().length > 200) {
-      setSubmitError("제목은 200자 이하로 입력하세요.");
+      rejectSubmission("제목은 200자 이하로 입력하세요.");
 
       return;
     }
 
     if (nextValues.summary.length > 200) {
-      setSubmitError("summary는 200자 이하로 입력하세요.");
+      rejectSubmission("summary는 200자 이하로 입력하세요.");
 
       return;
     }
 
     if (nextValues.description.length > 300) {
-      setSubmitError("description은 300자 이하로 입력하세요.");
+      rejectSubmission("description은 300자 이하로 입력하세요.");
 
       return;
     }

@@ -188,10 +188,9 @@ test("thumbnail replacement cancels late upload; paste/drop start independent up
       .getByRole("button", { name: "발행", exact: true })
       .click();
     expect(api.saveAttempts).toBe(0);
-    await page
-      .getByRole("dialog", { name: "게시글 발행 확인" })
-      .getByRole("button", { name: "취소", exact: true })
-      .click();
+    await expect(
+      page.getByRole("dialog", { name: "게시글 발행 확인" }),
+    ).not.toBeVisible();
     await page.getByRole("button", { name: "첨부 제거", exact: true }).click();
     await page.getByRole("button", { name: "정보", exact: true }).click();
     await page
@@ -470,3 +469,89 @@ for (const code of ["ASSET_UPLOAD_EXPIRED", "ASSET_UPLOAD_KEY_CONFLICT"]) {
     }
   });
 }
+
+test("a manually pasted thumbnail placeholder without a queue entry blocks save/archive/publish and exposes repair", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi();
+  await start(api);
+  try {
+    await openEditor(page, context);
+    await page.getByRole("button", { name: "정보", exact: true }).click();
+    await page.getByRole("button", { name: "URL", exact: true }).click();
+    await page
+      .getByRole("textbox", { name: "썸네일 URL" })
+      .fill("  pending-upload:orphan  ");
+    for (const name of ["저장", "보관"]) {
+      await page.getByRole("button", { name, exact: true }).click();
+      await expect(
+        page.getByText("썸네일에 미완료 첨부 주소가 남아 있습니다.", {
+          exact: false,
+        }),
+      ).toBeVisible();
+    }
+    await page
+      .getByRole("button", { name: "발행", exact: true })
+      .last()
+      .click();
+    await page
+      .getByRole("dialog", { name: "게시글 발행 확인" })
+      .getByRole("button", { name: "발행", exact: true })
+      .click();
+    await expect(
+      page.getByRole("dialog", { name: "게시글 발행 확인" }),
+    ).not.toBeVisible();
+    expect(api.saveAttempts).toBe(0);
+    expect(api.calls).toHaveLength(0);
+    await page
+      .getByRole("textbox", { name: "썸네일 URL" })
+      .fill("https://example.com/valid-thumbnail.png");
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect.poll(() => api.posts.length).toBe(1);
+    expect(api.posts[0].thumbnailUrl).toBe(
+      "https://example.com/valid-thumbnail.png",
+    );
+  } finally {
+    await close(api);
+  }
+});
+
+test("a structured publish reference failure closes the modal and exposes recovery before republishing", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi();
+  await start(api);
+  try {
+    await openEditor(page, context);
+    await editor(page).click();
+    await page.keyboard.insertText("![expired](/uploads/expired.png)");
+    api.rejectBody("/uploads/expired.png");
+    async function publish() {
+      await page
+        .locator("form")
+        .getByRole("button", { name: "발행", exact: true })
+        .last()
+        .click();
+      await page
+        .getByRole("dialog", { name: "게시글 발행 확인" })
+        .getByRole("button", { name: "발행", exact: true })
+        .click();
+    }
+    await publish();
+    await expect(
+      page.getByRole("dialog", { name: "게시글 발행 확인" }),
+    ).not.toBeVisible();
+    await page
+      .getByRole("button", { name: "이 참조 제거", exact: true })
+      .click();
+    await expect.poll(() => source(page)).toBe("");
+    await publish();
+    await expect.poll(() => api.posts.length).toBe(1);
+    expect(api.posts[0].status).toBe("published");
+    expect(api.saveAttempts).toBe(2);
+  } finally {
+    await close(api);
+  }
+});
