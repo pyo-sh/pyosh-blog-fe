@@ -68,7 +68,7 @@ test("11 files upload before save, cap concurrency, preserve typing/tab switches
       .getByRole("button", { name: "전체", exact: true })
       .first()
       .click();
-    await expect.poll(() => source(page)).not.toContain("pending-upload:");
+    await expect.poll(() => source(page)).not.toContain("<!-- pyosh-upload:");
     const markdown = await source(page);
     expect(markdown).toContain("latest typing");
     expect(markdown.match(/\/uploads\/eleven-\d+\.png/g)).toEqual(
@@ -116,7 +116,7 @@ test("7 files retry only one failed attachment; current-session temporary assets
     expect(api.saveAttempts).toBe(0);
     await page.getByRole("button", { name: "재시도", exact: true }).click();
     await expect.poll(() => api.assets.length).toBe(7);
-    await expect.poll(() => source(page)).not.toContain("pending-upload:");
+    await expect.poll(() => source(page)).not.toContain("<!-- pyosh-upload:");
     expect(
       api.calls.flat().filter((name) => name === "mixed-3.png"),
     ).toHaveLength(2);
@@ -151,7 +151,7 @@ test("unfinished fence retains an attachment beyond 31 seconds and resolves when
     await editor(page).press("ControlOrMeta+Home");
     await page.keyboard.insertText("```\n");
     await page.waitForTimeout(31_100);
-    expect(await source(page)).toContain("pending-upload:");
+    expect(await source(page)).toContain("<!-- pyosh-upload:");
     await page.getByRole("button", { name: "저장", exact: true }).click();
     expect(api.saveAttempts).toBe(0);
     await editor(page).press("ControlOrMeta+Home");
@@ -255,7 +255,7 @@ test("deleting six markers aborts uploads, ignores late results, and undo offers
     expect(await source(page)).toBe("");
     expect(api.calls).toHaveLength(3);
     await editor(page).press("ControlOrMeta+z");
-    await expect.poll(() => source(page)).toContain("pending-upload:");
+    await expect.poll(() => source(page)).toContain("<!-- pyosh-upload:");
     await expect(
       page.getByRole("button", { name: "파일 다시 선택", exact: true }),
     ).toHaveCount(6);
@@ -305,8 +305,8 @@ test("an uploaded marker in an unfinished fence can be removed without changing 
     await openEditor(page, context);
     await attach(page, "remove-fence", 1);
     const inserted = await source(page);
-    const token = inserted.match(/pending-upload:[a-f0-9-]+/)![0];
-    const literals = `${token} prose\n\`${token}\`\n\n\`\`\`md\n![example](${token})\n\`\`\`\n\n`;
+    const token = inserted.match(/<!-- pyosh-upload:[a-f0-9-]+ -->/)![0];
+    const literals = `placeholder prose\n\`${token}\`\n\n\`\`\`md\n![example](${token})\n\`\`\`\n\n`;
     await editor(page).press("ControlOrMeta+Home");
     await page.keyboard.insertText(literals + "```\n");
     await expect.poll(() => api.assets.length).toBe(1);
@@ -314,12 +314,10 @@ test("an uploaded marker in an unfinished fence can be removed without changing 
       page.getByText("전송 완료 · 글 저장은 별도", { exact: false }),
     ).toBeVisible();
     await page.getByRole("button", { name: "첨부 제거", exact: true }).click();
-    await expect
-      .poll(() => source(page))
-      .toBe(literals + "```\n![remove-fence-0]()");
+    await expect.poll(() => source(page)).toBe(literals + "```\n");
     await page.getByRole("button", { name: "저장", exact: true }).click();
     await expect.poll(() => api.posts.length).toBe(1);
-    expect(api.posts[0].contentMd).toBe(literals + "```\n![remove-fence-0]()");
+    expect(api.posts[0].contentMd).toBe(literals + "```\n");
     expect(api.calls).toHaveLength(1);
   } finally {
     await close(api);
@@ -377,7 +375,7 @@ test("save completion after leaving the editor refreshes assets without navigati
   try {
     await openEditor(page, context);
     await attach(page, "late-save", 1);
-    await expect.poll(() => source(page)).not.toContain("pending-upload:");
+    await expect.poll(() => source(page)).not.toContain("<!-- pyosh-upload:");
     await page.getByRole("button", { name: "저장", exact: true }).click();
     await page.getByRole("link", { name: "에셋", exact: true }).click();
     await expect(page).toHaveURL(/\/manage\/assets$/);
@@ -401,7 +399,7 @@ test("canonical aliases remove and recover shared reference images while preserv
   try {
     await openEditor(page, context);
     await attach(page, "alias", 1);
-    await expect.poll(() => source(page)).not.toContain("pending-upload:");
+    await expect.poll(() => source(page)).not.toContain("<!-- pyosh-upload:");
     const alias = `${imageBase}/uploads/alias-0.png`;
     const definition = `[asset]: <${alias}> "shared title"`;
     const markdown = `![inline](${alias}) ![photo][asset] [download][asset]\n\n${definition}`;
@@ -551,6 +549,110 @@ test("a structured publish reference failure closes the modal and exposes recove
     await expect.poll(() => api.posts.length).toBe(1);
     expect(api.posts[0].status).toBe("published");
     expect(api.saveAttempts).toBe(2);
+  } finally {
+    await close(api);
+  }
+});
+
+test("empty legacy IDs and unowned reserved comments recover with a fresh upload while code examples remain literal", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi({ delayMs: 500 });
+  await start(api);
+  try {
+    await openEditor(page, context);
+    const examples =
+      "`<!-- pyosh-upload:example -->`\n\n```md\n<!-- pyosh-upload:code -->\n```\n\n";
+    await editor(page).click();
+    await page.keyboard.insertText(examples + "![old](pending-upload:)");
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    expect(api.saveAttempts).toBe(0);
+    await page
+      .getByRole("button", { name: "파일 다시 선택", exact: true })
+      .click();
+    await page
+      .locator('input[type="file"]')
+      .first()
+      .setInputFiles(files("legacy-repair", 1));
+    await expect.poll(() => source(page)).toContain("<!-- pyosh-upload:");
+    await expect
+      .poll(() => source(page))
+      .toContain("/uploads/legacy-repair-0.png");
+    expect(await source(page)).toBe(
+      examples + "![old](/uploads/legacy-repair-0.png)",
+    );
+    await editor(page).press("ControlOrMeta+End");
+    await page.keyboard.insertText("\n\n<!-- pyosh-upload: -->");
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    expect(api.saveAttempts).toBe(0);
+    await page
+      .locator('[data-attachment-id=""]')
+      .getByRole("button", { name: "첨부 제거", exact: true })
+      .click();
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect.poll(() => api.posts.length).toBe(1);
+    expect(api.calls).toHaveLength(1);
+    expect(api.posts[0].contentMd).toContain(examples);
+  } finally {
+    await close(api);
+  }
+});
+
+test("a copied live comment gets no ownership and completion only changes the original range", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi({ delayMs: 1200 });
+  await start(api);
+  try {
+    await openEditor(page, context);
+    await attach(page, "copy-owner", 1);
+    const comment = await source(page);
+    expect(comment).toMatch(/^<!-- pyosh-upload:[a-f0-9-]+ -->$/);
+    await editor(page).press("ControlOrMeta+End");
+    await page.keyboard.insertText("\n\n" + comment);
+    await expect
+      .poll(() => source(page))
+      .toBe("![copy-owner-0](/uploads/copy-owner-0.png)\n\n" + comment);
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    expect(api.saveAttempts).toBe(0);
+    await page.getByRole("button", { name: "첨부 제거", exact: true }).click();
+    await expect.poll(() => source(page)).toBe("\n\n");
+    expect(api.calls).toHaveLength(1);
+  } finally {
+    await close(api);
+  }
+});
+
+test("undo of completion preserves the marker without an automatic undo loop and reuses the successful URL", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi({ delayMs: 500 });
+  await start(api);
+  try {
+    await openEditor(page, context);
+    await attach(page, "completion-undo", 1);
+    await expect
+      .poll(() => source(page))
+      .toBe("![completion-undo-0](/uploads/completion-undo-0.png)");
+    await editor(page).press("ControlOrMeta+z");
+    await expect.poll(() => source(page)).toContain("<!-- pyosh-upload:");
+    await page.waitForTimeout(200);
+    expect(await source(page)).toContain("<!-- pyosh-upload:");
+    await page
+      .getByRole("button", { name: "본문에 반영", exact: true })
+      .click();
+    await expect
+      .poll(() => source(page))
+      .toBe("![completion-undo-0](/uploads/completion-undo-0.png)");
+    expect(api.calls).toHaveLength(1);
+    await editor(page).press("ControlOrMeta+z");
+    await expect.poll(() => source(page)).toContain("<!-- pyosh-upload:");
+    await editor(page).press("ControlOrMeta+z");
+    await expect.poll(() => source(page)).toBe("");
+    expect(api.calls).toHaveLength(1);
   } finally {
     await close(api);
   }

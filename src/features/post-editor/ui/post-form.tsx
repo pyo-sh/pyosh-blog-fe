@@ -8,8 +8,8 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { isolateHistory } from "@codemirror/commands";
-import { Transaction } from "@codemirror/state";
+import { history, isolateHistory } from "@codemirror/commands";
+import { EditorState, type TransactionSpec } from "@codemirror/state";
 import { Icon } from "@iconify/react/offline";
 import archiveLinear from "@iconify-icons/solar/archive-linear";
 import checkCircleLinear from "@iconify-icons/solar/check-circle-linear";
@@ -28,27 +28,30 @@ import { PublishConfirmModal } from "./publish-confirm-modal";
 import { TagChipInput } from "./tag-chip-input";
 import { ThumbnailUploader } from "./thumbnail-uploader";
 import {
-  replaceDestinations,
   imageDestinations,
-  markerEditChanges,
+  imageUploadTargets,
   removeImageReferences,
-  replaceImageReference,
 } from "../lib/image-destinations";
 import {
   AttachmentQueue,
-  resolvedImageChanges,
-  unresolvedImageIds,
-  resolvePreviewContent,
+  getPendingImageIds,
   validatePendingImageFile,
 } from "../lib/image-handler";
-import {
-  insertMarkdownImage,
-  insertMarkdownImages,
-} from "../lib/markdown-commands";
+import { insertMarkdownImage } from "../lib/markdown-commands";
 import {
   mapPostToFormValues,
   type PostFormValues,
 } from "../lib/post-form-values";
+import {
+  completedUploadChanges,
+  insertUploadPlaceholders,
+  pendingUploadRanges,
+  replaceWithUploads,
+  uploadRanges,
+  uploadCompletionPaused,
+  resumeUploadCompletion,
+  type UploadEditorSession,
+} from "../lib/upload-placeholders";
 import type { EditorView } from "@codemirror/view";
 import type { InvalidAssetReference } from "@shared/api/types";
 import {
@@ -394,6 +397,7 @@ function PostFormSession({
   const valuesRef = useRef(values);
   valuesRef.current = values;
   const editorRef = useRef<EditorView | null>(null);
+  const uploadSession = useRef<UploadEditorSession>({});
   const savingRef = useRef(false);
   const mountedRef = useRef(true);
   const [thumbnailId, setThumbnailId] = useState<string | null>(null);
@@ -402,7 +406,10 @@ function PostFormSession({
     InvalidAssetReference[]
   >([]);
   const fileReselectRef = useRef<HTMLInputElement | null>(null);
-  const reselectIdRef = useRef<string | null>(null);
+  const reselectTargetRef = useRef<{
+    kind: "body" | "thumbnail";
+    id: string;
+  } | null>(null);
   const recoveryReferenceRef = useRef<InvalidAssetReference | null>(null);
 
   useEffect(() => {
@@ -422,6 +429,9 @@ function PostFormSession({
       hydrationRef.current.signature !== nextInitialSignature;
 
     if (recordChanged || (!isDirty && initialChanged)) {
+      thumbnailIdRef.current = null;
+      setThumbnailId(null);
+      uploadSession.current.state = undefined;
       valuesRef.current = nextInitialValues;
       setValues(nextInitialValues);
       setIsDirty(false);
@@ -469,34 +479,74 @@ function PostFormSession({
     };
   }, []);
 
-  useEffect(() => {
-    queue.reconcile(values.contentMd, thumbnailId);
-  }, [queue, values.contentMd, thumbnailId]);
+  function attachmentState(): EditorState | undefined {
+    if (editorRef.current) return editorRef.current.state;
+    // A refreshed document can arrive while the editor tab is detached. Recovery
+    // must work immediately without requiring the user to mount the editor first.
+    uploadSession.current.state ??= EditorState.create({
+      doc: valuesRef.current.contentMd,
+      extensions: [uploadRanges, uploadCompletionPaused, history()],
+    });
+
+    return uploadSession.current.state;
+  }
+
+  function applyAttachmentEdit(spec: TransactionSpec) {
+    const view = editorRef.current;
+    if (view) view.dispatch(spec);
+    else {
+      const state = uploadSession.current.state;
+      if (!state) return;
+      const next = state.update(spec).state;
+      uploadSession.current.state = next;
+      valuesRef.current = {
+        ...valuesRef.current,
+        contentMd: next.doc.toString(),
+      };
+      setValues(valuesRef.current);
+      setIsDirty(true);
+    }
+  }
+
+  function unresolvedAttachments(source: string) {
+    return [
+      ...new Set([
+        ...getPendingImageIds(source),
+        ...pendingUploadRanges(
+          source,
+          attachmentState()?.field(uploadRanges) ?? [],
+        ).map((range) => range.id),
+      ]),
+    ];
+  }
 
   useEffect(() => {
-    const view = editorRef.current;
-    const source = view?.state.doc.toString() ?? valuesRef.current.contentMd;
-    const changes = resolvedImageChanges(source, pendingImages);
-    if (changes.length > 0 && !savingRef.current) {
-      if (view) {
-        view.dispatch({
+    const state = attachmentState();
+    queue.reconcile(
+      values.contentMd,
+      thumbnailId,
+      state?.field(uploadRanges).map((range) => range.id) ?? [],
+    );
+  }, [queue, values.contentMd, thumbnailId, editorView]);
+
+  useEffect(() => {
+    if (savingRef.current) return;
+    const state = attachmentState();
+    if (state) {
+      const changes = completedUploadChanges(state, pendingImages);
+      if (changes.length)
+        applyAttachmentEdit({
           changes,
-          annotations: Transaction.addToHistory.of(false),
+          annotations: isolateHistory.of("full"),
         });
-      } else {
-        const contentMd = replaceDestinations(source, changes);
-        valuesRef.current = { ...valuesRef.current, contentMd };
-        setValues(valuesRef.current);
-      }
     }
     const thumbnail = thumbnailIdRef.current
       ? pendingImages.get(thumbnailIdRef.current)
       : undefined;
-    if (
-      thumbnail?.uploadedUrl &&
-      valuesRef.current.thumbnailUrl !== thumbnail.uploadedUrl &&
-      !savingRef.current
-    ) {
+    if (thumbnail?.uploadedUrl) {
+      // A completion belongs to the current selection once; it is never a value synchronizer.
+      thumbnailIdRef.current = null;
+      setThumbnailId(null);
       valuesRef.current = {
         ...valuesRef.current,
         thumbnailUrl: thumbnail.uploadedUrl,
@@ -543,6 +593,8 @@ function PostFormSession({
 
         return;
       }
+      thumbnailIdRef.current = null;
+      setThumbnailId(null);
       const persistedValues = mapPostToFormValues(post);
       valuesRef.current = persistedValues;
       setValues(persistedValues);
@@ -610,17 +662,14 @@ function PostFormSession({
   const isCategoryUnavailable =
     categoriesQuery.isPending ||
     (!categoriesQuery.isError && categories.length === 0);
-  const previewContent = useMemo(
-    () => resolvePreviewContent(values.contentMd, pendingImages),
-    [pendingImages, values.contentMd],
-  );
+  const previewContent = values.contentMd;
   const shouldScanAssetUrls = pendingImages.size > 0 || showThumbnailPicker;
   const currentPostAssetUrls = useMemo(
     () =>
       shouldScanAssetUrls ? extractMarkdownImageUrls(values.contentMd) : [],
     [values.contentMd, shouldScanAssetUrls],
   );
-  const pendingIds = unresolvedImageIds(values.contentMd, pendingImages);
+  const pendingIds = unresolvedAttachments(values.contentMd);
   const currentPostAssetUrlSet = useMemo(
     () => new Set(currentPostAssetUrls),
     [currentPostAssetUrls],
@@ -633,6 +682,11 @@ function PostFormSession({
       : image.id === thumbnailId)
       ? [{ ...image.asset, createdAt: new Date().toISOString() }]
       : [],
+  );
+  const ownedPendingIds = new Set(
+    attachmentState()
+      ?.field(uploadRanges)
+      .map((range) => range.id) ?? [],
   );
   const pendingImageCount = pendingIds.length;
   const visibleAttachmentIds = [
@@ -717,13 +771,7 @@ function PostFormSession({
         }),
       );
     }
-    insertMarkdownImages(
-      view,
-      next.map((image) => ({
-        alt: image.alt,
-        src: `pending-upload:${image.id}`,
-      })),
-    );
+    insertUploadPlaceholders(view, next);
     setShowImageGallery(false);
   }
 
@@ -731,20 +779,31 @@ function PostFormSession({
     const view = editorRef.current;
     const source = view?.state.doc.toString() ?? valuesRef.current.contentMd;
     // Removal is explicit, including a marker temporarily inside incomplete syntax.
-    const image = queue.getSnapshot().get(id);
-    const changes = removeImageReferences(source, [
-      `pending-upload:${id}`,
-      ...(image?.uploadedUrl ? [image.uploadedUrl] : []),
-    ]);
-    if (view)
-      view.dispatch({ changes, annotations: isolateHistory.of("full") });
-    else handleFieldChange("contentMd", replaceDestinations(source, changes));
-    queue.remove(id);
+    const record = queue.getSnapshot().get(id);
+    const image = record?.kind === "body" ? record : undefined;
+    const changes = [
+      ...removeImageReferences(source, [
+        `pending-upload:${id}`,
+        ...(image?.uploadedUrl ? [image.uploadedUrl] : []),
+      ]),
+      ...pendingUploadRanges(
+        source,
+        attachmentState()?.field(uploadRanges) ?? [],
+      )
+        .filter((range) => range.id === id)
+        .map(({ from, to }) => ({ from, to, insert: "" })),
+    ].sort((a, b) => a.from - b.from);
+    applyAttachmentEdit({ changes, annotations: isolateHistory.of("full") });
+    if (image) queue.remove(id);
   }
 
-  function reselectAttachment(file: File, id: string) {
+  function reselectAttachment(
+    file: File,
+    target: { kind: "body" | "thumbnail"; id: string },
+  ) {
+    const { id } = target;
     const old = pendingImages.get(id);
-    if (old?.kind === "thumbnail") {
+    if (target.kind === "thumbnail") {
       attachThumbnail(file);
 
       return;
@@ -755,14 +814,19 @@ function PostFormSession({
 
       return;
     }
+    const state = attachmentState();
+    if (!state) return;
+    const source = state.doc.toString();
+    const targets = [
+      ...imageUploadTargets(source, `pending-upload:${id}`),
+      ...pendingUploadRanges(source, state.field(uploadRanges)).filter(
+        (range) => range.id === id,
+      ),
+    ].sort((a, b) => a.from - b.from);
+    if (!targets.length) return;
     const next = queue.add(file);
-    const view = editorRef.current;
-    const source = view?.state.doc.toString() ?? valuesRef.current.contentMd;
-    const changes = markerEditChanges(source, id, `pending-upload:${next.id}`);
-    if (view)
-      view.dispatch({ changes, annotations: isolateHistory.of("full") });
-    else handleFieldChange("contentMd", replaceDestinations(source, changes));
-    queue.remove(id);
+    applyAttachmentEdit(replaceWithUploads(state, targets, [next]));
+    if (old?.kind !== "thumbnail") queue.remove(id);
   }
 
   function repairReference(reference: InvalidAssetReference, file?: File) {
@@ -784,19 +848,18 @@ function PostFormSession({
       }
       const view = editorRef.current;
       const source = view?.state.doc.toString() ?? valuesRef.current.contentMd;
-      const targets = removeImageReferences(source, [reference.url]);
+      const targets = imageUploadTargets(source, reference.url);
       if (!targets.length) return;
-      const image = file ? queue.add(file) : undefined;
-      const changes = image
-        ? replaceImageReference(
-            source,
-            reference.url,
-            `pending-upload:${image.id}`,
-          )
-        : removeImageReferences(source, [reference.url]);
-      if (view)
-        view.dispatch({ changes, annotations: isolateHistory.of("full") });
-      else handleFieldChange("contentMd", replaceDestinations(source, changes));
+      const state = attachmentState();
+      if (!state) return;
+      if (file) {
+        const image = queue.add(file);
+        applyAttachmentEdit(replaceWithUploads(state, targets, [image]));
+      } else
+        applyAttachmentEdit({
+          changes: targets.map(({ from, to }) => ({ from, to, insert: "" })),
+          annotations: isolateHistory.of("full"),
+        });
     }
     setInvalidReferences((current) =>
       current.filter((item) => item !== reference),
@@ -826,10 +889,7 @@ function PostFormSession({
   function submitWithIntent(intent: SubmitIntent) {
     if (savingRef.current) return;
     const latest = valuesRef.current;
-    const unresolved = unresolvedImageIds(
-      latest.contentMd,
-      queue.getSnapshot(),
-    );
+    const unresolved = unresolvedAttachments(latest.contentMd);
     const thumbnail = thumbnailIdRef.current
       ? queue.getSnapshot().get(thumbnailIdRef.current)
       : undefined;
@@ -986,7 +1046,13 @@ function PostFormSession({
               미저장 내용과 로컬 파일은 복구되지 않습니다.
             </p>
             {visibleAttachmentIds.map((id) => {
-              const image = pendingImages.get(id);
+              const record = pendingImages.get(id);
+              const image =
+                pendingIds.includes(id) && record?.kind === "thumbnail"
+                  ? undefined
+                  : record;
+              const unownedMarker =
+                pendingIds.includes(id) && !ownedPendingIds.has(id);
 
               return (
                 <div
@@ -996,16 +1062,18 @@ function PostFormSession({
                 >
                   <span>
                     {image?.alt ?? id} ·{" "}
-                    {image
-                      ? {
-                          pending: "전송 준비",
-                          uploading: "전송 중",
-                          waiting: "확인 대기",
-                          uploaded: "전송 완료 · 글 저장은 별도",
-                          error: "전송 실패",
-                          canceled: "취소됨",
-                        }[image.status]
-                      : "원본 유실 · 다시 선택 필요"}
+                    {unownedMarker
+                      ? "확인할 수 없는 첨부 · 파일 다시 선택 필요"
+                      : image
+                        ? {
+                            pending: "전송 준비",
+                            uploading: "전송 중",
+                            waiting: "확인 대기",
+                            uploaded: "전송 완료 · 글 저장은 별도",
+                            error: "전송 실패",
+                            canceled: "취소됨",
+                          }[image.status]
+                        : "원본 유실 · 다시 선택 필요"}
                   </span>
                   {image && (
                     <progress
@@ -1014,6 +1082,36 @@ function PostFormSession({
                       max={100}
                     />
                   )}
+                  {image?.uploadedUrl &&
+                    ownedPendingIds.has(id) &&
+                    image.kind === "body" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          applyAttachmentEdit({
+                            effects: resumeUploadCompletion.of(null),
+                          });
+                          const state = attachmentState();
+                          if (state) {
+                            const changes = completedUploadChanges(
+                              state,
+                              queue.getSnapshot(),
+                            );
+                            if (changes.length)
+                              applyAttachmentEdit({
+                                changes,
+                                annotations: isolateHistory.of("full"),
+                              });
+                            else
+                              toast.error(
+                                "코드나 예제 안의 첨부입니다. 해당 문맥을 해제하거나 첨부를 제거하세요.",
+                              );
+                          }
+                        }}
+                      >
+                        본문에 반영
+                      </button>
+                    )}
                   {image?.errorMessage && (
                     <span role="status">{image.errorMessage}</span>
                   )}
@@ -1032,7 +1130,8 @@ function PostFormSession({
                         전송 취소
                       </button>
                     )}
-                  {(!image ||
+                  {(unownedMarker ||
+                    !image ||
                     image.requiresReselection ||
                     image.status === "error" ||
                     image.status === "canceled") && (
@@ -1040,7 +1139,12 @@ function PostFormSession({
                       type="button"
                       onClick={() => {
                         recoveryReferenceRef.current = null;
-                        reselectIdRef.current = id;
+                        reselectTargetRef.current = {
+                          kind: pendingIds.includes(id)
+                            ? "body"
+                            : (image?.kind ?? "body"),
+                          id,
+                        };
                         fileReselectRef.current?.click();
                       }}
                     >
@@ -1069,8 +1173,8 @@ function PostFormSession({
                 const file = event.target.files?.[0];
                 if (file && recoveryReferenceRef.current)
                   repairReference(recoveryReferenceRef.current, file);
-                else if (file && reselectIdRef.current)
-                  reselectAttachment(file, reselectIdRef.current);
+                else if (file && reselectTargetRef.current !== null)
+                  reselectAttachment(file, reselectTargetRef.current);
                 event.target.value = "";
               }}
             />
@@ -1086,7 +1190,7 @@ function PostFormSession({
                   type="button"
                   onClick={() => {
                     recoveryReferenceRef.current = reference;
-                    reselectIdRef.current = null;
+                    reselectTargetRef.current = null;
                     fileReselectRef.current?.click();
                   }}
                 >
@@ -1494,6 +1598,7 @@ function PostFormSession({
                 >
                   <div className="min-h-0 min-w-0 h-full">
                     <MarkdownEditor
+                      uploadSession={uploadSession.current}
                       pendingImageCount={pendingImageCount}
                       labelId="contentMdLabel"
                       value={values.contentMd}

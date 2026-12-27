@@ -41,9 +41,6 @@ export interface PendingImage {
   errorMessage?: string;
   requiresReselection?: boolean;
 }
-export function getPendingImageMarkdown(alt: string, id: string): string {
-  return `![${alt}](${PENDING_IMAGE_PREFIX}${id})`;
-}
 export function getPendingImageIds(source: string): string[] {
   if (!mightContainMarker(source)) return [];
 
@@ -229,7 +226,11 @@ export class AttachmentQueue {
     });
   }
 
-  reconcile(source: string, thumbnailId: string | null) {
+  reconcile(
+    source: string,
+    thumbnailId: string | null,
+    ownedBodyIds?: readonly string[],
+  ) {
     if (!this.images.size) return;
     const activeIds = new Set(getPendingImageIds(source));
     for (const [id, image] of this.images) {
@@ -240,7 +241,9 @@ export class AttachmentQueue {
         continue;
       if (
         image.kind === "body"
-          ? !source.includes(PENDING_IMAGE_PREFIX + id) && !activeIds.has(id)
+          ? ownedBodyIds !== undefined
+            ? !ownedBodyIds.includes(id)
+            : !source.includes(PENDING_IMAGE_PREFIX + id) && !activeIds.has(id)
           : id !== thumbnailId
       )
         this.remove(id);

@@ -16,6 +16,7 @@ import {
   Compartment,
   EditorState,
   Transaction,
+  StateEffect,
 } from "@codemirror/state";
 import {
   EditorView,
@@ -28,6 +29,11 @@ import {
 import { MarkdownToolbar } from "./markdown-toolbar";
 import { markdownKeymap } from "../lib/markdown-commands";
 import { scrollSyncGeometryListener } from "../lib/scroll-sync";
+import {
+  uploadRanges,
+  uploadCompletionPaused,
+  type UploadEditorSession,
+} from "../lib/upload-placeholders";
 import { cn } from "@shared/lib/style-utils";
 
 const editorTheme = EditorView.theme({
@@ -106,6 +112,7 @@ function getContentAttributes(
 }
 
 interface MarkdownEditorProps {
+  uploadSession?: UploadEditorSession;
   readOnly?: boolean;
   value: string;
   onChange: (value: string) => void;
@@ -131,6 +138,7 @@ interface MarkdownEditorProps {
 }
 
 export function MarkdownEditor({
+  uploadSession,
   readOnly = false,
   value,
   onChange,
@@ -178,6 +186,8 @@ export function MarkdownEditor({
       bracketMatching(),
       closeBrackets(),
       history(),
+      uploadRanges,
+      uploadCompletionPaused,
       indentOnInput(),
       syntaxHighlighting(defaultHighlightStyle),
       markdown({ base: markdownLanguage }),
@@ -196,6 +206,7 @@ export function MarkdownEditor({
         editorPlaceholder(effectivePlaceholder),
       ),
       EditorView.updateListener.of((update) => {
+        if (uploadSession) uploadSession.state = update.state;
         if (
           update.docChanged &&
           !update.transactions.some((transaction) =>
@@ -259,10 +270,12 @@ export function MarkdownEditor({
       ),
     ];
 
-    const state = EditorState.create({
-      doc: initialValueRef.current,
-      extensions,
-    });
+    const state = uploadSession?.state
+      ? uploadSession.state.update({
+          effects: StateEffect.reconfigure.of(extensions),
+        }).state
+      : EditorState.create({ doc: initialValueRef.current, extensions });
+    if (uploadSession) uploadSession.state = state;
 
     const view = new EditorView({
       state,
@@ -273,6 +286,7 @@ export function MarkdownEditor({
     onEditorReadyRef.current?.(view);
 
     return () => {
+      if (uploadSession) uploadSession.state = view.state;
       onEditorReadyRef.current?.(null);
       view.destroy();
       setEditorView(null);

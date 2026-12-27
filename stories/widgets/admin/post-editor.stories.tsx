@@ -1,6 +1,11 @@
+import { useState } from "react";
 import type { Meta, StoryObj } from "@storybook/react";
 import { http, HttpResponse } from "msw";
-import { PostForm } from "@features/post-editor";
+import {
+  PostForm,
+  mapPostToFormValues,
+  type PostFormValues,
+} from "@features/post-editor";
 
 const meta: Meta<typeof PostForm> = {
   title: "Widgets/Manage/PostEditor",
@@ -82,4 +87,49 @@ export const ScrollSync: Story = {
     mode: "create",
     initialValues: { title: "Scroll sync", contentMd: scrollSyncContent },
   },
+};
+
+function AttachmentHydrationHarness() {
+  const [initialValues, setInitialValues] = useState<Partial<PostFormValues>>({
+    title: "Thumbnail hydration",
+    categoryId: 1,
+  });
+  const [savedThumbnail, setSavedThumbnail] = useState("");
+  return (
+    <>
+      <button
+        onClick={() =>
+          setInitialValues((current) => ({
+            ...current,
+            thumbnailUrl: "/uploads/refreshed-B.png",
+          }))
+        }
+      >
+        서버 썸네일 B 반영
+      </button>
+      <button
+        onClick={() =>
+          setInitialValues((current) => ({
+            ...current,
+            contentMd: "![legacy](pending-upload:)",
+          }))
+        }
+      >
+        서버 본문 placeholder 반영
+      </button>
+      <output data-testid="saved-thumbnail">{savedThumbnail}</output>
+      <PostForm
+        initialValues={initialValues}
+        onSuccess={(post) => {
+          setInitialValues(mapPostToFormValues(post));
+          setSavedThumbnail(post.thumbnailUrl ?? "");
+        }}
+      />
+    </>
+  );
+}
+
+/** Keeps the same form mounted after save to exercise refreshed initialValues. */
+export const AttachmentHydration: Story = {
+  render: () => <AttachmentHydrationHarness />,
 };

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { File } from "node:buffer";
-import { EditorState } from "@codemirror/state";
+import { EditorState, Transaction } from "@codemirror/state";
 import { ApiResponseError } from "../src/shared/api/types";
 import {
   AttachmentQueue,
@@ -627,4 +627,295 @@ test("a completed image cannot lend its opener to an unrelated unfinished ordina
     assert.equal(markerEditChanges(source, image.id, "").length, 1);
   }
   queue.dispose();
+});
+
+import { history, undo, redo, isolateHistory } from "@codemirror/commands";
+import {
+  uploadRanges,
+  uploadCompletionPaused,
+  resumeUploadCompletion,
+  uploadComment,
+  replaceWithUploads,
+  completedUploadChanges,
+  pendingUploadRanges,
+  reservedUploadRanges,
+} from "../src/features/post-editor/lib/upload-placeholders";
+import { imageUploadTargets } from "../src/features/post-editor/lib/image-destinations";
+
+function ownedState(source = "") {
+  return EditorState.create({
+    doc: source,
+    extensions: [uploadRanges, uploadCompletionPaused, history()],
+  });
+}
+const uploaded = (id: string) =>
+  new Map([
+    [
+      id,
+      {
+        id,
+        alt: "a [b]",
+        kind: "body",
+        blobUrl: "",
+        status: "uploaded",
+        progress: 100,
+        uploadedUrl: `/uploads/${id}.png`,
+      } as const,
+    ],
+  ]);
+
+test("comment ownership maps typing; a pasted identical comment is blocked but never automatically replaced", () => {
+  let state = ownedState("before\n");
+  state = state.update(
+    replaceWithUploads(state, [{ from: 7, to: 7 }], [{ id: "owned" }]),
+  ).state;
+  const original = state.doc.toString();
+  state = state.update({
+    changes: { from: 0, insert: uploadComment("owned") + "\n" },
+  }).state;
+  assert.equal(state.field(uploadRanges).length, 1);
+  const changes = completedUploadChanges(state, uploaded("owned"));
+  assert.equal(changes.length, 1);
+  assert.equal(
+    replaceDestinations(state.doc.toString(), changes),
+    uploadComment("owned") + "\nbefore\n![a \\[b\\]](/uploads/owned.png)",
+  );
+  assert.equal(pendingUploadRanges(state.doc.toString()).length, 2);
+  assert.equal(original, "before\n" + uploadComment("owned"));
+});
+
+test("owned comment survives a fence; code examples are excluded; removing the fence resumes completion", () => {
+  let state = ownedState();
+  state = state.update(
+    replaceWithUploads(state, [{ from: 0, to: 0 }], [{ id: "fence" }]),
+  ).state;
+  state = state.update({ changes: { from: 0, insert: "```md\n" } }).state;
+  assert.equal(state.field(uploadRanges).length, 1);
+  assert.deepEqual(completedUploadChanges(state, uploaded("fence")), []);
+  assert.equal(
+    pendingUploadRanges(state.doc.toString(), state.field(uploadRanges)).length,
+    1,
+  );
+  assert.deepEqual(
+    reservedUploadRanges(
+      "`" +
+        uploadComment("example") +
+        "`\n\n```md\n" +
+        uploadComment("other") +
+        "\n```",
+    ),
+    [],
+  );
+  state = state.update({ changes: { from: 0, to: 6, insert: "" } }).state;
+  assert.equal(completedUploadChanges(state, uploaded("fence")).length, 1);
+});
+
+test("deletion drops ownership; undo restores it; redo removes it without adopting typed comments", () => {
+  let state = ownedState();
+  state = state.update(
+    replaceWithUploads(state, [{ from: 0, to: 0 }], [{ id: "undo" }]),
+  ).state;
+  state = state.update({
+    changes: { from: 0, to: state.doc.length, insert: "" },
+    annotations: isolateHistory.of("full"),
+  }).state;
+  assert.deepEqual(state.field(uploadRanges), []);
+  assert.deepEqual(completedUploadChanges(state, uploaded("undo")), []);
+  assert(
+    undo({
+      state,
+      dispatch: (transaction) => {
+        state = transaction.state;
+      },
+    }),
+  );
+  assert.equal(state.field(uploadRanges).length, 1);
+  assert.equal(state.field(uploadCompletionPaused), true);
+  assert(
+    redo({
+      state,
+      dispatch: (transaction) => {
+        state = transaction.state;
+      },
+    }),
+  );
+  assert.deepEqual(state.field(uploadRanges), []);
+});
+
+test("empty legacy marker recovery registers a fresh comment and retains raw alt/title/shared links", () => {
+  const source =
+    "![raw [alt]](pending-upload: \"title\") ![ref][id] [download][id]\n\n[id]: pending-upload: 'shared'";
+  let state = ownedState(source);
+  const targets = imageUploadTargets(source, "pending-upload:");
+  assert.equal(targets.length, 2);
+  state = state.update(
+    replaceWithUploads(state, targets, [{ id: "fresh" }]),
+  ).state;
+  assert.equal(state.field(uploadRanges).length, 2);
+  const result = replaceDestinations(
+    state.doc.toString(),
+    completedUploadChanges(state, uploaded("fresh")),
+  );
+  assert.equal(
+    result,
+    "![raw [alt]](/uploads/fresh.png \"title\") ![ref](/uploads/fresh.png 'shared') [download][id]\n\n[id]: pending-upload: 'shared'",
+  );
+});
+
+test("editor session can finish an upload while detached and retain undo state on reconfigure", () => {
+  let state = ownedState();
+  state = state.update(
+    replaceWithUploads(state, [{ from: 0, to: 0 }], [{ id: "tab" }]),
+  ).state;
+  state = state.update({
+    changes: { from: 0, insert: "prefix\n" },
+    annotations: isolateHistory.of("full"),
+  }).state;
+  state = state.update({
+    changes: completedUploadChanges(state, uploaded("tab")),
+    annotations: Transaction.addToHistory.of(false),
+  }).state;
+  assert.equal(state.doc.toString(), "prefix\n![a \\[b\\]](/uploads/tab.png)");
+  assert.equal(state.field(uploadRanges).length, 0);
+  assert(
+    undo({
+      state,
+      dispatch: (transaction) => {
+        state = transaction.state;
+      },
+    }),
+  );
+  assert.equal(state.doc.toString(), "![a \\[b\\]](/uploads/tab.png)");
+});
+
+test("character-by-character fence removal and completion keep history anchors valid", () => {
+  let state = ownedState();
+  state = state.update(
+    replaceWithUploads(state, [{ from: 0, to: 0 }], [{ id: "fence-history" }]),
+  ).state;
+  state = state.update({
+    changes: { from: 0, insert: "```\n" },
+    userEvent: "input.type",
+  }).state;
+  for (let i = 0; i < 4; i++) {
+    state = state.update({
+      changes: { from: 0, to: 1, insert: "" },
+      userEvent: "delete.forward",
+    }).state;
+    const changes = completedUploadChanges(state, uploaded("fence-history"));
+    if (changes.length)
+      state = state.update({
+        changes,
+        annotations: isolateHistory.of("full"),
+      }).state;
+  }
+  assert.match(state.doc.toString(), /uploads\/fence-history/);
+  while (
+    undo({
+      state,
+      dispatch: (transaction) => {
+        state = transaction.state;
+      },
+    })
+  ) {
+    /* history must remain valid */
+  }
+  assert.equal(state.doc.toString(), "");
+});
+
+test("a deleted owned range maps through later typing and undo restores its exact ownership", () => {
+  let state = ownedState();
+  state = state.update(
+    replaceWithUploads(state, [{ from: 0, to: 0 }], [{ id: "restored" }]),
+  ).state;
+  state = state.update({
+    changes: { from: 0, to: state.doc.length, insert: "" },
+    annotations: isolateHistory.of("full"),
+  }).state;
+  state = state.update({
+    changes: { from: 0, insert: "other" },
+    annotations: isolateHistory.of("full"),
+  }).state;
+  assert(
+    undo({
+      state,
+      dispatch: (transaction) => {
+        state = transaction.state;
+      },
+    }),
+  );
+  assert(
+    undo({
+      state,
+      dispatch: (transaction) => {
+        state = transaction.state;
+      },
+    }),
+  );
+  assert.equal(state.field(uploadRanges).length, 1);
+  assert.equal(state.field(uploadCompletionPaused), true);
+});
+
+test("reserved comment examples in image alt/title and raw HTML do not become recovery targets", () => {
+  const source =
+    '![example <!-- pyosh-upload:alt -->](url "<!-- pyosh-upload:title -->")\n\n<div>\n<!-- pyosh-upload:html -->\n</div>';
+  assert.deepEqual(reservedUploadRanges(source), []);
+});
+
+test("undo completion waits for explicit resume before reusing the uploaded result", () => {
+  let state = ownedState();
+  state = state.update(
+    replaceWithUploads(state, [{ from: 0, to: 0 }], [{ id: "pause" }]),
+  ).state;
+  state = state.update({
+    changes: completedUploadChanges(state, uploaded("pause")),
+    annotations: isolateHistory.of("full"),
+  }).state;
+  assert(
+    undo({
+      state,
+      dispatch: (transaction) => {
+        state = transaction.state;
+      },
+    }),
+  );
+  assert.equal(state.field(uploadRanges).length, 1);
+  assert.deepEqual(completedUploadChanges(state, uploaded("pause")), []);
+  state = state.update({ effects: resumeUploadCompletion.of(null) }).state;
+  assert.equal(completedUploadChanges(state, uploaded("pause")).length, 1);
+});
+
+test("unowned malformed reserved IDs still have an actionable recovery range", () => {
+  const source = "<!-- pyosh-upload: -->\n<!-- pyosh-upload:bad id-->";
+  assert.deepEqual(
+    reservedUploadRanges(source).map(({ id }) => id),
+    ["", "bad id"],
+  );
+});
+
+test("undo of a multi-marker deletion restores every owned range at its position inside the deleted text", () => {
+  let state = ownedState("prefix\n");
+  state = state.update(
+    replaceWithUploads(
+      state,
+      [{ from: 7, to: 7 }],
+      [{ id: "first" }, { id: "second" }, { id: "third" }],
+    ),
+  ).state;
+  const original = state.doc.toString();
+  const owned = state.field(uploadRanges);
+  state = state.update({
+    changes: { from: 0, to: state.doc.length, insert: "" },
+    annotations: isolateHistory.of("full"),
+  }).state;
+  assert(
+    undo({
+      state,
+      dispatch: (transaction) => {
+        state = transaction.state;
+      },
+    }),
+  );
+  assert.equal(state.doc.toString(), original);
+  assert.deepEqual(state.field(uploadRanges), owned);
 });

@@ -334,3 +334,33 @@ export function replaceDestinations(
 
   return result;
 }
+
+/** Preserve a recovered image's raw alt/title without changing a shared link definition. */
+export function imageUploadTargets(source: string, expected: string) {
+  const analysis = analyzeImageSource(source);
+
+  return analysis.usages
+    .filter(
+      (usage) =>
+        toCanonicalAssetUrl(usage.url) === toCanonicalAssetUrl(expected),
+    )
+    .map((usage) => {
+      const destination = !usage.referenceId
+        ? analysis.destinations.find(
+            (destination) =>
+              destination.from >= usage.from && destination.to <= usage.to,
+          )
+        : undefined;
+
+      return {
+        from: usage.from,
+        to: usage.to,
+        imagePrefix: destination
+          ? source.slice(usage.from, destination.from)
+          : `${source.slice(usage.from, usage.altTo)}(`,
+        imageSuffix: destination
+          ? source.slice(destination.to, usage.to)
+          : `${usage.titleSource ? ` ${usage.titleSource}` : ""})`,
+      };
+    });
+}
