@@ -43,6 +43,52 @@ interface ImageSourceAnalysis {
 // Bound retained documents so typing/progress never builds an unbounded text cache.
 const sourceCache: ImageSourceAnalysis[] = [];
 
+/** Stop at the matching alt bracket; never span a completed image to a later link. */
+function isUnfinishedImageDestination(
+  source: string,
+  from: number,
+  tree: ReturnType<typeof markdownLanguage.parser.parse>,
+): boolean {
+  for (let searchFrom = from; searchFrom >= 0; ) {
+    const opener = source.lastIndexOf("![", searchFrom);
+    if (opener < 0) return false;
+    searchFrom = opener - 1;
+    let escapes = 0;
+    for (let index = opener - 1; index >= 0 && source[index] === "\\"; index--)
+      escapes++;
+    if (escapes % 2) continue;
+    let depth = 1;
+    let closeAlt = -1;
+    for (let index = opener + 2; index < from; index++) {
+      if (source[index] === "\\") {
+        index++;
+        continue;
+      }
+      if (source[index] === "`") {
+        let node = tree.resolveInner(index, 1);
+        while (node.parent && node.name !== "InlineCode") node = node.parent;
+        if (node.name === "InlineCode" && node.to <= from) {
+          index = node.to - 1;
+          continue;
+        }
+      }
+      if (source[index] === "[") depth++;
+      if (source[index] === "]" && --depth === 0) {
+        closeAlt = index;
+        break;
+      }
+    }
+    if (
+      closeAlt >= 0 &&
+      source[closeAlt + 1] === "(" &&
+      /^\s*<?$/.test(source.slice(closeAlt + 2, from))
+    )
+      return true;
+  }
+
+  return false;
+}
+
 export function analyzeImageSource(source: string): ImageSourceAnalysis {
   const cached = sourceCache.find((entry) => entry.source === source);
   if (cached) return cached;
@@ -81,22 +127,12 @@ export function analyzeImageSource(source: string): ImageSourceAnalysis {
         }
       }
       const lineStart = source.lastIndexOf("\n", from) + 1;
-      const opener = source.lastIndexOf("![", from);
-      let escapes = 0;
-      for (
-        let index = opener - 1;
-        index >= 0 && source[index] === "\\";
-        index--
-      )
-        escapes++;
-      const imageDestination =
-        opener >= 0 &&
-        escapes % 2 === 0 &&
-        /!\[[\s\S]*\]\(\s*<?$/.test(source.slice(opener, from));
+      if (excluded) continue;
+      const imageDestination = isUnfinishedImageDestination(source, from, tree);
       const referenceDestination = /^\s{0,3}\[[^\]]+\]:\s*<?$/.test(
         source.slice(lineStart, from),
       );
-      if (!excluded && (imageDestination || referenceDestination)) {
+      if (imageDestination || referenceDestination) {
         analysis.incomplete.push({
           from,
           to: from + match[0].length,

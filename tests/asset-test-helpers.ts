@@ -54,6 +54,7 @@ export function mockApi(
     saveDelayMs?: number;
     failNames?: Set<string>;
     temporaryStatus?: number;
+    temporaryCode?: string;
   } = {},
 ) {
   const calls: string[][] = [];
@@ -147,6 +148,7 @@ export function mockApi(
             {
               statusCode: options.temporaryStatus,
               message: "temporary endpoint unavailable",
+              code: options.temporaryCode,
             },
             options.temporaryStatus,
           );

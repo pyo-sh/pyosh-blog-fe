@@ -600,3 +600,31 @@ test("shortcut and collapsed reference replacements preserve alt selection and s
     );
   }
 });
+
+test("a completed image cannot lend its opener to an unrelated unfinished ordinary link", async () => {
+  const { markerEditChanges } =
+    await import("../src/features/post-editor/lib/image-destinations");
+  const queue = new AttachmentQueue(async (_, id) => asset(id));
+  const image = queue.add(file());
+  await tick();
+  const token = `pending-upload:${image.id}`;
+  for (const source of [
+    `![done](/uploads/old.png)\n\n[download](${token}`,
+    `![done](/uploads/old.png) [download](<${token}`,
+    `![done](/uploads/old.png)\nprose ](${token}`,
+  ]) {
+    assert.deepEqual(unresolvedImageIds(source, queue.getSnapshot()), []);
+    assert.deepEqual(markerEditChanges(source, image.id, ""), []);
+  }
+  for (const source of [
+    `![a [b] \\]](<${token}`,
+    `![outer ![inner]](<${token}`,
+    `![a \`[\`](\n<${token}`,
+  ]) {
+    assert.deepEqual(unresolvedImageIds(source, queue.getSnapshot()), [
+      image.id,
+    ]);
+    assert.equal(markerEditChanges(source, image.id, "").length, 1);
+  }
+  queue.dispose();
+});

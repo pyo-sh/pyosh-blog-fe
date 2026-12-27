@@ -235,9 +235,9 @@ export function ThumbnailUploader({
             onClick={() => inputRef.current?.click()}
             className="h-9 rounded-xl border border-border-3 px-3 text-[11px] font-medium text-text-2 transition-colors hover:border-border-2 hover:text-text-1"
           >
-            파일 선택
+            {attachment?.requiresReselection ? "새 파일 선택" : "파일 선택"}
           </button>
-          {pendingFile ? (
+          {pendingFile && !attachment?.requiresReselection ? (
             <button
               type="button"
               onClick={onRetry}
@@ -261,6 +261,12 @@ export function ThumbnailUploader({
           ) : null}
         </div>
       </div>
+
+      {attachment?.requiresReselection ? (
+        <p role="status" className="text-xs text-negative-1">
+          이 첨부는 다시 전송할 수 없습니다. 새 파일 선택으로 다시 첨부하세요.
+        </p>
+      ) : null}
 
       <input
         ref={inputRef}

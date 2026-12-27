@@ -438,3 +438,35 @@ test("canonical aliases remove and recover shared reference images while preserv
     await close(api);
   }
 });
+
+for (const code of ["ASSET_UPLOAD_EXPIRED", "ASSET_UPLOAD_KEY_CONFLICT"]) {
+  test(`thumbnail ${code} offers a new file instead of an ineffective retry`, async ({
+    page,
+    context,
+  }) => {
+    const api = mockApi({ temporaryStatus: 409, temporaryCode: code });
+    await start(api);
+    try {
+      await openEditor(page, context);
+      await page.getByRole("button", { name: "정보", exact: true }).click();
+      await page
+        .locator('input[type="file"]')
+        .last()
+        .setInputFiles(files("expired-thumbnail", 1));
+      await expect(
+        page.getByRole("button", { name: "새 파일 선택", exact: true }),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "재시도", exact: true }),
+      ).toHaveCount(0);
+      await expect(
+        page.getByText("이 첨부는 다시 전송할 수 없습니다.", { exact: false }),
+      ).toBeVisible();
+      await page.getByRole("button", { name: "저장", exact: true }).click();
+      expect(api.saveAttempts).toBe(0);
+      expect(api.calls).toHaveLength(1);
+    } finally {
+      await close(api);
+    }
+  });
+}
