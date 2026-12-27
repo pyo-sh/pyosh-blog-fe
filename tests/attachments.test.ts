@@ -629,6 +629,7 @@ test("a completed image cannot lend its opener to an unrelated unfinished ordina
   queue.dispose();
 });
 
+import { markdownLanguage } from "@codemirror/lang-markdown";
 import { history, undo, redo, isolateHistory } from "@codemirror/commands";
 import {
   uploadRanges,
@@ -1048,4 +1049,54 @@ test("recovery completes images in link text while preserving the surrounding li
     ),
     [],
   );
+});
+
+test("progress-only snapshots never parse a document and source analysis is reused between status and completion", () => {
+  const parser = markdownLanguage.parser;
+  const original = parser.parse;
+  let calls = 0;
+  parser.parse = function (...args: Parameters<typeof original>) {
+    calls++;
+    return original.apply(this, args);
+  };
+  try {
+    const id = "parse-" + crypto.randomUUID();
+    let state = ownedState("large post ".repeat(1000) + "\n\n");
+    state = state.update(
+      replaceWithUploads(
+        state,
+        [{ from: state.doc.length, to: state.doc.length }],
+        [{ id }],
+      ),
+    ).state;
+    const pending = new Map(
+      [...uploaded(id)].map(([key, image]) => [
+        key,
+        { ...image, uploadedUrl: undefined },
+      ]),
+    );
+    assert.deepEqual(completedUploadChanges(state, pending), []);
+    assert.equal(calls, 0);
+    const source = state.doc.toString();
+    for (let i = 0; i < 20; i++) {
+      assert.equal(reservedUploadRanges(source).length, 1);
+      assert.deepEqual(
+        completedUploadChanges(
+          state,
+          new Map(
+            [...pending].map(([key, image]) => [
+              key,
+              { ...image, progress: i },
+            ]),
+          ),
+        ),
+        [],
+      );
+    }
+    assert.equal(calls, 1);
+    assert.equal(completedUploadChanges(state, uploaded(id)).length, 1);
+    assert.equal(calls, 1);
+  } finally {
+    parser.parse = original;
+  }
 });

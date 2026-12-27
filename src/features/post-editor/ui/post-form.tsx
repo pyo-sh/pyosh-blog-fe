@@ -776,8 +776,9 @@ function PostFormSession({
   }
 
   function removeAttachment(id: string) {
-    const view = editorRef.current;
-    const source = view?.state.doc.toString() ?? valuesRef.current.contentMd;
+    const state = attachmentState();
+    if (!state) return;
+    const source = state.doc.toString();
     // Removal is explicit, including a marker temporarily inside incomplete syntax.
     const record = queue.getSnapshot().get(id);
     const image = record?.kind === "body" ? record : undefined;
@@ -786,10 +787,7 @@ function PostFormSession({
         `pending-upload:${id}`,
         ...(image?.uploadedUrl ? [image.uploadedUrl] : []),
       ]),
-      ...pendingUploadRanges(
-        source,
-        attachmentState()?.field(uploadRanges) ?? [],
-      )
+      ...pendingUploadRanges(source, state.field(uploadRanges))
         .filter((range) => range.id === id)
         .map(({ from, to }) => ({ from, to, insert: "" })),
     ].sort((a, b) => a.from - b.from);
@@ -846,12 +844,11 @@ function PostFormSession({
 
         return;
       }
-      const view = editorRef.current;
-      const source = view?.state.doc.toString() ?? valuesRef.current.contentMd;
-      const targets = imageUploadTargets(source, reference.url);
-      if (!targets.length) return;
       const state = attachmentState();
       if (!state) return;
+      const source = state.doc.toString();
+      const targets = imageUploadTargets(source, reference.url);
+      if (!targets.length) return;
       if (file) {
         const image = queue.add(file);
         applyAttachmentEdit(replaceWithUploads(state, targets, [image]));

@@ -150,11 +150,34 @@ function isCommentContext(
   return comment;
 }
 
+interface UploadSourceAnalysis {
+  source: string;
+  tree: ReturnType<typeof markdownLanguage.parser.parse>;
+  reserved?: UploadRange[];
+}
+// Progress and React renders reuse source-only results. Retain at most two
+// documents, including the raw form value and CodeMirror's normalized text.
+const sourceCache: UploadSourceAnalysis[] = [];
+function analyzeUploadSource(source: string) {
+  const cached = sourceCache.find((entry) => entry.source === source);
+  if (cached) return cached;
+  const analysis: UploadSourceAnalysis = {
+    source,
+    tree: markdownLanguage.parser.parse(source),
+  };
+  sourceCache.unshift(analysis);
+  if (sourceCache.length > 2) sourceCache.pop();
+
+  return analysis;
+}
+
 /** Reserved comments pasted as text never acquire ownership or trigger a replacement. */
 export function reservedUploadRanges(source: string): UploadRange[] {
   if (!source.includes("<!-- pyosh-upload:")) return [];
+  const analysis = analyzeUploadSource(source);
+  if (analysis.reserved) return analysis.reserved;
   const ranges: UploadRange[] = [];
-  const tree = markdownLanguage.parser.parse(source);
+  const tree = analysis.tree;
   const cursor = tree.cursor();
   do {
     if (
@@ -172,6 +195,8 @@ export function reservedUploadRanges(source: string): UploadRange[] {
       ranges.push({ id: reserved[1].trim(), from, to: from + match[0].length });
     }
   } while (cursor.next());
+
+  analysis.reserved = ranges;
 
   return ranges;
 }
@@ -192,10 +217,12 @@ export function completedUploadChanges(
   state: EditorState,
   images: ReadonlyMap<string, PendingImage>,
 ) {
-  const owned = state.field(uploadRanges);
-  if (!owned.length || !images.size) return [];
+  const owned = state
+    .field(uploadRanges)
+    .filter((range) => !range.paused && images.get(range.id)?.uploadedUrl);
+  if (!owned.length) return [];
   const source = state.doc.toString();
-  const tree = markdownLanguage.parser.parse(source);
+  const tree = analyzeUploadSource(source).tree;
 
   return owned
     .flatMap((range) => {

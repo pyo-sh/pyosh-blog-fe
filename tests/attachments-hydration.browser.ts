@@ -83,6 +83,52 @@ test("a completed thumbnail is consumed once and cannot overwrite refreshed prop
       .poll(() => api.posts.at(-1)?.contentMd)
       .toBe("![legacy](/uploads/detached-body-0.png)");
     expect(api.posts.at(-1)?.thumbnailUrl).toBe("/uploads/refreshed-B.png");
+    const crlf =
+      'before\r\n\r\n![crlf](/uploads/detached-body-0.png "title")\r\n\r\nafter';
+    await page
+      .getByRole("button", { name: "전체", exact: true })
+      .first()
+      .click();
+    await page
+      .getByRole("button", { name: "서버 CRLF 본문 반영", exact: true })
+      .click();
+    await expect(page.locator('textarea[name="contentMd"]')).toHaveValue(
+      crlf.replace(/\r\n/g, "\n"),
+    );
+    await page.getByRole("button", { name: "정보", exact: true }).click();
+    await page.getByRole("button", { name: "첨부 제거", exact: true }).click();
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect
+      .poll(() => api.posts.at(-1)?.contentMd)
+      .toBe("before\n\n\n\nafter");
+    // Reselect through structured recovery while the new CRLF props are detached.
+    await page
+      .getByRole("button", { name: "서버 CRLF 본문 반영", exact: true })
+      .click();
+    api.rejectBody("/uploads/detached-body-0.png");
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await page
+      .getByRole("button", { name: "이 이미지 다시 선택", exact: true })
+      .click();
+    await page
+      .locator('input[type="file"]')
+      .first()
+      .setInputFiles(files("crlf-repair", 1));
+    await expect.poll(() => api.calls.length).toBe(3);
+    await expect(
+      page.getByText("전송 완료 · 글 저장은 별도", { exact: false }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "본문에 반영", exact: true }),
+    ).toHaveCount(0);
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect
+      .poll(() => api.posts.at(-1)?.contentMd)
+      .toBe(
+        crlf
+          .replace("/uploads/detached-body-0.png", "/uploads/crlf-repair-0.png")
+          .replace(/\r\n/g, "\n"),
+      );
   } finally {
     await new Promise<void>((resolve) => api.server.close(() => resolve()));
   }

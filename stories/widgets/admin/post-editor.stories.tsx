@@ -117,6 +117,17 @@ function AttachmentHydrationHarness() {
       >
         서버 본문 placeholder 반영
       </button>
+      <button
+        onClick={() =>
+          setInitialValues((current) => ({
+            ...current,
+            contentMd:
+              'before\r\n\r\n![crlf](/uploads/detached-body-0.png "title")\r\n\r\nafter',
+          }))
+        }
+      >
+        서버 CRLF 본문 반영
+      </button>
       <output data-testid="saved-thumbnail">{savedThumbnail}</output>
       <PostForm
         initialValues={initialValues}
