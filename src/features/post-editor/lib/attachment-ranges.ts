@@ -15,6 +15,7 @@ export interface AttachmentTarget {
   to: number;
   kind: "insert" | "image" | "legacy";
   url?: string;
+  reference?: boolean;
   alt?: string;
   separator?: string;
   order?: number;
@@ -99,15 +100,20 @@ function mapRange(
   const mappedFrom = changes.mapPos(from, 1);
   const mappedTo = changes.mapPos(to, -1);
   if (
-    removed &&
-    (range.kind !== "image" ||
-      range.url === undefined ||
-      mappedFrom >= mappedTo ||
-      !imageUploadTargets(transaction.newDoc.toString(), range.url).some(
+    range.kind === "image" &&
+    range.url !== undefined &&
+    !changes.empty &&
+    (removed || range.reference)
+  ) {
+    // A reference definition can change the destination outside the mapped
+    // usage. Drop stale ownership before the upload can block or overwrite it.
+    const sameImage =
+      mappedFrom < mappedTo &&
+      imageUploadTargets(transaction.newDoc.toString(), range.url).some(
         (target) => target.from === mappedFrom && target.to === mappedTo,
-      ))
-  )
-    return null;
+      );
+    if (!sameImage) return null;
+  } else if (removed) return null;
 
   return { ...range, from: mappedFrom, to: mappedTo };
 }
@@ -117,16 +123,14 @@ function applyRangeChanges(
   transaction: Transaction,
 ): readonly AttachmentRange[] {
   const completion = transaction.annotation(completeRange);
-  if (
-    !transaction.docChanged &&
-    !transaction.effects.some(
-      (effect) =>
-        effect.is(addRanges) ||
-        effect.is(removeRanges) ||
-        effect.is(restoreRanges) ||
-        effect.is(resumeRanges),
-    )
-  )
+  const changedRanges = transaction.effects.some(
+    (effect) =>
+      effect.is(addRanges) ||
+      effect.is(removeRanges) ||
+      effect.is(restoreRanges) ||
+      effect.is(resumeRanges),
+  );
+  if (!changedRanges && (!transaction.docChanged || ranges.length === 0))
     return ranges;
 
   const completedOrder = ranges.findIndex(({ key }) => key === completion);

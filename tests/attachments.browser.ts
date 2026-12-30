@@ -338,7 +338,8 @@ test("save completion after leaving the editor refreshes assets without navigati
   page,
   context,
 }) => {
-  const api = mockApi({ saveDelayMs: 1500 });
+  const api = mockApi();
+  const releaseSave = api.holdSave();
   await start(api);
   try {
     await openEditor(page, context);
@@ -346,7 +347,8 @@ test("save completion after leaving the editor refreshes assets without navigati
     await expect(page.locator(".cm-pending-attachment")).toHaveCount(0);
     await page.getByRole("button", { name: "저장", exact: true }).click();
     await page.getByRole("link", { name: "에셋", exact: true }).click();
-    await expect(page).toHaveURL(/\/manage\/assets$/);
+    await expect(page).toHaveURL(/\/manage\/assets$/, { timeout: 30_000 });
+    releaseSave();
     await expect.poll(() => api.posts.length).toBe(1);
     await expectDecoded(
       page.locator(`img[src='${imageBase}/uploads/late-save-0.png']`),
@@ -354,6 +356,7 @@ test("save completion after leaving the editor refreshes assets without navigati
     );
     await expect(page).toHaveURL(/\/manage\/assets$/);
   } finally {
+    releaseSave();
     await close(api);
   }
 });

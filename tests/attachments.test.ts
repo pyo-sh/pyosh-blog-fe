@@ -568,3 +568,35 @@ test("editing a tracked image description keeps its destination ownership", () =
   );
   assert.equal(editor.state.field(attachmentRanges).length, 0);
 });
+
+test("changing a shared definition retires the owned recovery and undo restores ownership", () => {
+  const source =
+    '![photo][ref] [download][ref]\n\n[ref]: pending-upload:original "shared"';
+  const editor = controlledEditor(source);
+  const [target] = imageUploadTargets(source, "pending-upload:original");
+  editor.dispatch(
+    editor.state.update(
+      addAttachmentRanges([
+        {
+          ...testRange(1, target.from, target.to),
+          kind: "image",
+          url: "pending-upload:original",
+          reference: true,
+        },
+      ]),
+    ),
+  );
+  const from = source.indexOf("pending-upload:original");
+  editor.dispatch(
+    editor.state.update({
+      changes: {
+        from,
+        to: from + "pending-upload:original".length,
+        insert: "/uploads/manual.png",
+      },
+    }),
+  );
+  assert.equal(editor.state.field(attachmentRanges).length, 0);
+  assert.equal(undo(editor), true);
+  assert.equal(editor.state.field(attachmentRanges)[0].uploadId, "1");
+});

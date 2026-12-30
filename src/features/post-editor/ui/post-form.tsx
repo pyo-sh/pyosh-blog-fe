@@ -578,19 +578,49 @@ function PostFormSession({
   const isCategoryUnavailable =
     categoriesQuery.isPending ||
     (!categoriesQuery.isError && categories.length === 0);
+  const [attachmentDisplaySource, setAttachmentDisplaySource] =
+    useState(previewContent);
+  useEffect(() => {
+    const timer = window.setTimeout(
+      () => setAttachmentDisplaySource(previewContent),
+      150,
+    );
+
+    return () => window.clearTimeout(timer);
+  }, [previewContent]);
+
   const shouldScanAssetUrls = pendingImages.size > 0 || showThumbnailPicker;
   const currentPostAssetUrls = useMemo(
-    () => (shouldScanAssetUrls ? extractMarkdownImageUrls(previewContent) : []),
-    [previewContent, shouldScanAssetUrls],
+    () =>
+      shouldScanAssetUrls
+        ? extractMarkdownImageUrls(attachmentDisplaySource)
+        : [],
+    [attachmentDisplaySource, shouldScanAssetUrls],
   );
-  const legacyIds = useMemo(() => {
-    const ids = new Set([
-      ...getPendingImageIds(previewContent),
-      ...legacyAttachmentComments(previewContent).map(({ id }) => id),
-    ]);
-
-    return [...ids].filter((id) => session.legacyTargets(id).length > 0);
-  }, [previewContent, ranges, session]);
+  const scannedLegacyIds = useMemo(
+    () => [
+      ...new Set([
+        ...getPendingImageIds(attachmentDisplaySource),
+        ...legacyAttachmentComments(attachmentDisplaySource).map(
+          ({ id }) => id,
+        ),
+      ]),
+    ],
+    [attachmentDisplaySource],
+  );
+  const legacyIds = useMemo(
+    () =>
+      attachmentDisplaySource === previewContent
+        ? scannedLegacyIds.filter((id) => session.legacyTargets(id).length > 0)
+        : scannedLegacyIds,
+    [
+      attachmentDisplaySource,
+      previewContent,
+      scannedLegacyIds,
+      ranges,
+      session,
+    ],
+  );
   const ownedIds = new Set(ranges.map(({ uploadId }) => uploadId));
   const visibleBodyUploads = new Set([
     ...ownedIds,
@@ -791,6 +821,7 @@ function PostFormSession({
 
     const snapshot = session.beginSave();
     if (snapshot.status === "pending") {
+      setAttachmentDisplaySource(session.getSnapshot().doc.toString());
       rejectSubmission(
         "첨부가 완료되지 않았습니다. 이미지 전송을 기다리거나 재시도·파일 재선택·제거 후 저장하세요.",
       );

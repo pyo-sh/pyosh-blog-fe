@@ -71,6 +71,7 @@ export function mockApi(
   let active = 0;
   let maxActive = 0;
   let saveAttempts = 0;
+  let heldSave: Promise<void> | undefined;
   let invalidReference:
     | { field: "thumbnailUrl" | "contentMd"; url: string }
     | undefined;
@@ -211,6 +212,9 @@ export function mockApi(
         (await body(request)).toString(),
       ) as CreatePostBody;
       savePayloads.push(payload);
+      const gate = heldSave;
+      heldSave = undefined;
+      await gate;
       await new Promise((resolve) =>
         setTimeout(resolve, options.saveDelayMs ?? 0),
       );
@@ -305,6 +309,11 @@ export function mockApi(
     },
     rejectThumbnail: (url: string) => {
       invalidReference = { field: "thumbnailUrl", url };
+    },
+    holdSave: () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      heldSave = promise;
+      return resolve;
     },
     failSave: () => {
       failNextSave = true;

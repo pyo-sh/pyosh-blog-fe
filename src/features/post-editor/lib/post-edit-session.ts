@@ -203,7 +203,13 @@ export class PostEditSession {
         ({ from, to }) =>
           !ranges.some((range) => range.from < to && range.to > from),
       )
-      .map(({ from, to }) => ({ from, to, kind: "image", url }));
+      .map(({ from, to, reference }) => ({
+        from,
+        to,
+        kind: "image",
+        url,
+        reference,
+      }));
   }
 
   legacyTargets(id: string): AttachmentTarget[] {
