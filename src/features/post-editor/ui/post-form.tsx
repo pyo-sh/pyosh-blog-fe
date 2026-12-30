@@ -931,6 +931,9 @@ function PostFormSession({
               const { id, kind } = row;
               const unownedMarker = kind === "legacy";
               const image = unownedMarker ? undefined : pendingImages.get(id);
+              const blocked = ranges.find(
+                (range) => range.uploadId === id && range.blocked,
+              );
 
               return (
                 <div
@@ -961,12 +964,37 @@ function PostFormSession({
                     />
                   )}
                   {image?.uploadedUrl &&
+                    !blocked &&
                     ownedIds.has(id) &&
                     image.kind === "body" && (
                       <button type="button" onClick={() => session.resume(id)}>
                         본문에 반영
                       </button>
                     )}
+                  {blocked && (
+                    <>
+                      <span role="status">
+                        이 위치에서는 이미지를 표시할 수 없습니다.
+                        {blocked.kind === "insert"
+                          ? " 에디터에서 커서를 이미지가 표시되는 위치로 옮기거나 첨부를 제거하세요."
+                          : " 이미지 참조를 복구하거나 첨부를 제거하세요."}
+                      </span>
+                      {blocked.kind === "insert" && (
+                        <button
+                          type="button"
+                          disabled={activeTab === "info"}
+                          onClick={() => {
+                            if (!session.moveToCursor(id))
+                              toast.error(
+                                "이미지를 표시할 수 있는 위치에 커서를 두세요.",
+                              );
+                          }}
+                        >
+                          커서 위치에 삽입
+                        </button>
+                      )}
+                    </>
+                  )}
                   {image?.errorMessage && (
                     <span role="status">{image.errorMessage}</span>
                   )}

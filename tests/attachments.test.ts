@@ -77,8 +77,8 @@ test("completion undo preserves adjacent ownership, pauses the restored range an
   editor.dispatch(
     editor.state.update({
       changes: { from: 3, insert: "\n![second](/uploads/second.png)" },
-      effects: removeRanges.of([2]),
-      annotations: [attachmentHistory, completeRange.of(2)],
+      effects: completeRange.of(2),
+      annotations: attachmentHistory,
     }),
   );
   assert.equal(
@@ -599,4 +599,40 @@ test("changing a shared definition retires the owned recovery and undo restores 
   assert.equal(editor.state.field(attachmentRanges).length, 0);
   assert.equal(undo(editor), true);
   assert.equal(editor.state.field(attachmentRanges)[0].uploadId, "1");
+});
+
+test("redoing a completion puts pending later slots after the restored image", () => {
+  const editor = controlledEditor();
+  editor.dispatch(
+    editor.state.update(
+      addAttachmentRanges([testRange(1, 0), testRange(2, 0)]),
+    ),
+  );
+  const first = "![first](/uploads/first.png)";
+  editor.dispatch(
+    editor.state.update({
+      changes: { from: 0, insert: first },
+      effects: completeRange.of(1),
+      annotations: attachmentHistory,
+    }),
+  );
+  assert.equal(undo(editor), true);
+  assert.equal(redo(editor), true);
+  const [pending] = editor.state.field(attachmentRanges);
+  assert.equal(pending.key, 2);
+  assert.equal(pending.from, first.length);
+  editor.dispatch(
+    editor.state.update({
+      changes: {
+        from: pending.from,
+        insert: "\n![second](/uploads/second.png)",
+      },
+      effects: completeRange.of(2),
+      annotations: attachmentHistory,
+    }),
+  );
+  assert.equal(
+    editor.state.doc.toString(),
+    first + "\n![second](/uploads/second.png)",
+  );
 });

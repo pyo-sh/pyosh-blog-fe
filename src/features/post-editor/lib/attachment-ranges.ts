@@ -1,7 +1,6 @@
 import { invertedEffects, isolateHistory } from "@codemirror/commands";
 import { markdownLanguage } from "@codemirror/lang-markdown";
 import {
-  Annotation,
   StateEffect,
   StateField,
   type ChangeDesc,
@@ -27,6 +26,7 @@ export interface AttachmentRange extends AttachmentTarget {
   uploadId: string;
   label: string;
   paused?: boolean;
+  blocked?: boolean;
 }
 
 interface Anchor {
@@ -38,6 +38,7 @@ interface RestoreRange {
   range: AttachmentRange;
   start: Anchor;
   end: Anchor;
+  completed: boolean;
 }
 
 function mapAnchor(anchor: Anchor, changes: ChangeDesc): Anchor {
@@ -46,8 +47,9 @@ function mapAnchor(anchor: Anchor, changes: ChangeDesc): Anchor {
 
 const restoreRanges = StateEffect.define<readonly RestoreRange[]>({
   map: (ranges, changes) =>
-    ranges.map(({ range, start, end }) => ({
+    ranges.map(({ range, start, end, completed }) => ({
       range,
+      completed,
       start: mapAnchor(start, changes),
       end: mapAnchor(end, changes),
     })),
@@ -55,7 +57,8 @@ const restoreRanges = StateEffect.define<readonly RestoreRange[]>({
 export const addRanges = StateEffect.define<readonly AttachmentRange[]>();
 export const removeRanges = StateEffect.define<readonly number[]>();
 export const resumeRanges = StateEffect.define<string>();
-export const completeRange = Annotation.define<number>();
+export const completeRange = StateEffect.define<number>();
+export const blockRange = StateEffect.define<number>();
 
 function mapRange(
   range: AttachmentRange,
@@ -122,13 +125,17 @@ function applyRangeChanges(
   ranges: readonly AttachmentRange[],
   transaction: Transaction,
 ): readonly AttachmentRange[] {
-  const completion = transaction.annotation(completeRange);
+  const completion = transaction.effects.find((effect) =>
+    effect.is(completeRange),
+  )?.value;
   const changedRanges = transaction.effects.some(
     (effect) =>
       effect.is(addRanges) ||
       effect.is(removeRanges) ||
       effect.is(restoreRanges) ||
-      effect.is(resumeRanges),
+      effect.is(resumeRanges) ||
+      effect.is(completeRange) ||
+      effect.is(blockRange),
   );
   if (!changedRanges && (!transaction.docChanged || ranges.length === 0))
     return ranges;
@@ -140,7 +147,7 @@ function applyRangeChanges(
     ),
   );
   const next = ranges.flatMap((range, order) => {
-    if (removed.has(range.key)) return [];
+    if (range.key === completion || removed.has(range.key)) return [];
     const mapped = mapRange(range, order, completedOrder, transaction);
 
     return mapped ? [mapped] : [];
@@ -161,6 +168,10 @@ function applyRangeChanges(
       for (const range of next) {
         if (range.uploadId === effect.value) range.paused = false;
       }
+    }
+    if (effect.is(blockRange)) {
+      const range = next.find(({ key }) => key === effect.value);
+      if (range) range.blocked = true;
     }
   }
 
@@ -220,21 +231,31 @@ export const attachmentRanges = StateField.define<readonly AttachmentRange[]>({
       if (before === after) return [];
       const beforeKeys = new Set(before.map(({ key }) => key));
       const afterKeys = new Set(after.map(({ key }) => key));
-      const added = after.filter(({ key }) => !beforeKeys.has(key));
+      const completion = transaction.effects.find((effect) =>
+        effect.is(completeRange),
+      )?.value;
+      const redoCompletion = transaction.effects
+        .flatMap((effect) => (effect.is(restoreRanges) ? effect.value : []))
+        .find(({ completed }) => completed)?.range.key;
+      const added = after.filter(
+        ({ key }) => !beforeKeys.has(key) && key !== redoCompletion,
+      );
       const deleted = before.filter(({ key }) => !afterKeys.has(key));
 
       return [
         ...(added.length ? [removeRanges.of(added.map(({ key }) => key))] : []),
+        ...(redoCompletion === undefined
+          ? []
+          : [completeRange.of(redoCompletion)]),
         ...(deleted.length
           ? [
               restoreRanges.of(
                 deleted.map((range) => ({
                   range: {
                     ...range,
-                    paused:
-                      range.paused ||
-                      transaction.annotation(completeRange) === range.key,
+                    paused: range.paused || completion === range.key,
                   },
+                  completed: completion === range.key,
                   start: invertPosition(range.from, transaction.changes),
                   end: invertPosition(range.to, transaction.changes),
                 })),

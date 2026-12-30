@@ -13,6 +13,7 @@ import {
   addAttachmentRanges,
   attachmentHistory,
   attachmentRanges,
+  blockRange,
   completeRange,
   legacyAttachmentComments,
   removeRanges,
@@ -298,6 +299,39 @@ export class PostEditSession {
     this.syncUploads();
   }
 
+  moveToCursor(id: string) {
+    if (this.state.readOnly) return false;
+    const range = this.state
+      .field(attachmentRanges)
+      .find(
+        (item) =>
+          item.uploadId === id && item.kind === "insert" && item.blocked,
+      );
+    const image = this.queue.getSnapshot().get(id);
+    if (!range || !image?.uploadedUrl) return false;
+    const pos = this.state.selection.main.head;
+    if (
+      this.state
+        .field(attachmentRanges)
+        .some(({ from, to }) => from < pos && pos < to)
+    )
+      return false;
+    const moved = {
+      ...range,
+      from: pos,
+      to: pos,
+      separator: "",
+      key: ++this.nextRangeKey,
+      paused: false,
+      blocked: false,
+    };
+    if (!this.uploadEdit(moved, image.uploadedUrl, image.alt)) return false;
+    this.dispatch(addAttachmentRanges([moved], [range.key]));
+    this.syncUploads();
+
+    return true;
+  }
+
   beginSave(): SaveResult {
     if (this.state.readOnly) return { status: "locked" };
     this.syncUploads();
@@ -388,7 +422,7 @@ export class PostEditSession {
     }
   }
 
-  private applyUpload(range: AttachmentRange, url: string, alt: string) {
+  private uploadEdit(range: AttachmentRange, url: string, alt: string) {
     const { from, to } = range;
     const source = this.state.doc.toString();
     let imageFrom = from;
@@ -418,11 +452,23 @@ export class PostEditSession {
     )
       return;
 
-    this.dispatch({
-      changes,
-      effects: removeRanges.of([range.key]),
-      annotations: [attachmentHistory, completeRange.of(range.key)],
-    });
+    return changes;
+  }
+
+  private applyUpload(range: AttachmentRange, url: string, alt: string) {
+    const changes = this.uploadEdit(range, url, alt);
+    if (changes) {
+      this.dispatch({
+        changes,
+        effects: completeRange.of(range.key),
+        annotations: attachmentHistory,
+      });
+    } else if (!range.blocked) {
+      this.dispatch({
+        effects: blockRange.of(range.key),
+        annotations: Transaction.addToHistory.of(false),
+      });
+    }
   }
 
   private syncUploads() {

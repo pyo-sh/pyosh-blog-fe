@@ -9,11 +9,6 @@ import {
   category,
 } from "./asset-test-helpers";
 
-test.afterEach(async ({ context }) => {
-  // Let in-flight proxy responses finish before Playwright disposes the context.
-  await context.unrouteAll({ behavior: "wait" });
-});
-
 async function openEditor(page: Page, context: BrowserContext) {
   await configureProxy(context);
   await context.addCookies([{ name: "sessionId", value: "test", url: appUrl }]);
@@ -36,12 +31,19 @@ async function start(api: ReturnType<typeof mockApi>) {
     api.server.listen(6212, "127.0.0.1", resolve).once("error", reject),
   );
 }
-async function close(api: ReturnType<typeof mockApi>) {
+async function close(api: ReturnType<typeof mockApi>, context: BrowserContext) {
+  // Finish forwarding in-flight proxy requests while the fixture is still listening.
+  await context.unrouteAll({ behavior: "wait" });
   await new Promise<void>((resolve) => api.server.close(() => resolve()));
 }
 function editor(page: Page) {
   return page.locator(".cm-content");
 }
+async function redoEdit(page: Page) {
+  const isMac = await page.evaluate(() => navigator.platform.startsWith("Mac"));
+  await editor(page).press(isMac ? "Meta+Shift+Z" : "Control+y");
+}
+
 async function source(page: Page) {
   return page.locator('textarea[name="contentMd"]').inputValue();
 }
@@ -114,7 +116,7 @@ test("11 files upload before save, cap concurrency, preserve typing/tab switches
       markdown,
     ]);
   } finally {
-    await close(api);
+    await close(api, context);
   }
 });
 
@@ -154,7 +156,7 @@ test("7 files retry only one failed attachment; current-session temporary assets
     expect(api.posts[0].status).toBe("archived");
     expect(api.posts[0].thumbnailUrl).toBe("/uploads/mixed-0.png");
   } finally {
-    await close(api);
+    await close(api, context);
   }
 });
 
@@ -226,7 +228,7 @@ test("thumbnail replacement cancels late upload; paste/drop start independent up
       expect.arrayContaining(["paste.png", "drop.png"]),
     );
   } finally {
-    await close(api);
+    await close(api, context);
   }
 });
 
@@ -260,7 +262,7 @@ test("deleting six attachment ranges aborts uploads, ignores late results, and u
     expect(api.saveAttempts).toBe(0);
     expect(api.calls).toHaveLength(3);
   } finally {
-    await close(api);
+    await close(api, context);
   }
 });
 
@@ -288,7 +290,7 @@ test("reload confirms unsaved changes and does not claim to recover local attach
     expect(await source(page)).toBe("");
     expect(api.posts).toHaveLength(0);
   } finally {
-    await close(api);
+    await close(api, context);
   }
 });
 
@@ -330,7 +332,7 @@ test("replacing an invalid thumbnail clears stale recovery controls and preserve
     expect(api.posts[0].thumbnailUrl).toBe("/uploads/valid-thumbnail-0.png");
     expect(api.calls).toHaveLength(1);
   } finally {
-    await close(api);
+    await close(api, context);
   }
 });
 
@@ -357,7 +359,7 @@ test("save completion after leaving the editor refreshes assets without navigati
     await expect(page).toHaveURL(/\/manage\/assets$/);
   } finally {
     releaseSave();
-    await close(api);
+    await close(api, context);
   }
 });
 
@@ -381,7 +383,7 @@ test("canonical aliases remove and recover shared reference images while preserv
     await expect.poll(() => source(page)).toBe(removed);
     await editor(page).press("ControlOrMeta+z");
     await expect.poll(() => source(page)).toBe(markdown);
-    await editor(page).press("ControlOrMeta+Shift+z");
+    await redoEdit(page);
     await expect.poll(() => source(page)).toBe(removed);
     await editor(page).press("ControlOrMeta+z");
     api.rejectBody("/uploads/alias-0.png");
@@ -403,7 +405,7 @@ test("canonical aliases remove and recover shared reference images while preserv
     await expect.poll(() => api.posts.length).toBe(1);
     expect(api.posts[0].contentMd).toBe(removed);
   } finally {
-    await close(api);
+    await close(api, context);
   }
 });
 
@@ -434,7 +436,7 @@ for (const code of ["ASSET_UPLOAD_EXPIRED", "ASSET_UPLOAD_KEY_CONFLICT"]) {
       expect(api.saveAttempts).toBe(0);
       expect(api.calls).toHaveLength(1);
     } finally {
-      await close(api);
+      await close(api, context);
     }
   });
 }
@@ -482,7 +484,7 @@ test("a manually pasted thumbnail placeholder without a queue entry blocks save/
       "https://example.com/valid-thumbnail.png",
     );
   } finally {
-    await close(api);
+    await close(api, context);
   }
 });
 
@@ -521,7 +523,7 @@ test("a structured publish reference failure closes the modal and exposes recove
     expect(api.posts[0].status).toBe("published");
     expect(api.saveAttempts).toBe(2);
   } finally {
-    await close(api);
+    await close(api, context);
   }
 });
 
@@ -566,7 +568,7 @@ test("empty legacy IDs and unowned reserved comments recover with a fresh upload
     expect(api.calls).toHaveLength(1);
     expect(api.posts[0].contentMd).toContain(examples);
   } finally {
-    await close(api);
+    await close(api, context);
   }
 });
 
@@ -593,7 +595,7 @@ test("undoing ordinary typing while an upload is active still applies its succes
     await expect.poll(() => api.posts.length).toBe(1);
     expect(api.calls).toHaveLength(1);
   } finally {
-    await close(api);
+    await close(api, context);
   }
 });
 
@@ -621,7 +623,7 @@ test("an unterminated inline-code example cannot hide a later unresolved comment
     await page.getByRole("button", { name: "저장", exact: true }).click();
     await expect.poll(() => api.posts.length).toBe(1);
   } finally {
-    await close(api);
+    await close(api, context);
   }
 });
 
@@ -656,7 +658,7 @@ test("expired linked images recover without removing the enclosing link", async 
     expect(api.posts[0].contentMd).toBe(repaired);
     expect(api.calls).toHaveLength(1);
   } finally {
-    await close(api);
+    await close(api, context);
   }
 });
 
@@ -715,7 +717,7 @@ test("mixed-case legacy schemes block every submission and support inline remova
     expect(api.posts[0].contentMd).toBe(repaired);
     expect(api.calls).toHaveLength(1);
   } finally {
-    await close(api);
+    await close(api, context);
   }
 });
 
@@ -743,14 +745,14 @@ test("selecting descriptive text before attaching multiple local files preserves
     await expect.poll(() => source(page)).toBe(first + "\n" + second);
     await editor(page).press("ControlOrMeta+z");
     await expect(page.locator(".cm-pending-attachment").first()).toBeAttached();
-    await editor(page).press("ControlOrMeta+Shift+z");
+    await redoEdit(page);
     await expect.poll(() => source(page)).toBe(first + "\n" + second);
     await page.getByRole("button", { name: "저장", exact: true }).click();
     await expect.poll(() => api.posts.length).toBe(1);
     expect(api.posts[0].contentMd).toBe(first + "\n" + second);
     expect(api.calls).toHaveLength(2);
   } finally {
-    await close(api);
+    await close(api, context);
   }
 });
 
@@ -773,7 +775,7 @@ test("removing a legacy attachment leaves an unfinished ID with the same prefix 
       .click();
     await expect.poll(() => source(page)).toBe("\n\n" + unfinished);
   } finally {
-    await close(api);
+    await close(api, context);
   }
 });
 
@@ -806,7 +808,7 @@ test("the first save after thumbnail completion submits the current thumbnail an
       thumbnailUrl: "/uploads/snapshot-thumb-0.png",
     });
   } finally {
-    await close(api);
+    await close(api, context);
   }
 });
 
@@ -842,11 +844,11 @@ test("legacy destinations inside image descriptions stay literal during recovery
     await expect.poll(() => api.posts.length).toBe(1);
     expect(api.posts[0].contentMd).toBe(expected);
   } finally {
-    await close(api);
+    await close(api, context);
   }
 });
 
-test("a range in an unfinished code fence stays owned until the image can render", async ({
+test("an upload inside a fenced block can be placed at a valid cursor position without another upload", async ({
   page,
   context,
 }) => {
@@ -854,23 +856,29 @@ test("a range in an unfinished code fence stays owned until the image can render
   await start(api);
   try {
     await openEditor(page, context);
+    const markdown = "```md\nexample\n```\n\n";
     await editor(page).click();
-    await page.keyboard.insertText("```md\nexample\n");
+    await page.keyboard.insertText(markdown);
+    await editor(page).press("ControlOrMeta+Home");
+    await editor(page).press("ArrowDown");
     await attach(page, "fence", 1);
     await expect(
-      page.getByRole("button", { name: "본문에 반영" }),
+      page.getByText("이 위치에서는 이미지를 표시할 수 없습니다.", {
+        exact: false,
+      }),
     ).toBeVisible();
-    expect(await source(page)).toBe("```md\nexample\n");
+    expect(await source(page)).toBe(markdown);
     await page.getByRole("button", { name: "저장", exact: true }).click();
     expect(api.saveAttempts).toBe(0);
-    await editor(page).press("ControlOrMeta+Home");
-    await editor(page).press("Shift+ArrowDown");
-    await editor(page).press("Backspace");
+    await editor(page).press("ControlOrMeta+End");
+    await page.getByRole("button", { name: "커서 위치에 삽입" }).click();
     await expect
       .poll(() => source(page))
-      .toBe("example\n![fence-0](/uploads/fence-0.png)");
+      .toBe(markdown + "![fence-0](/uploads/fence-0.png)");
     expect(api.calls).toHaveLength(1);
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect.poll(() => api.posts.length).toBe(1);
   } finally {
-    await close(api);
+    await close(api, context);
   }
 });
