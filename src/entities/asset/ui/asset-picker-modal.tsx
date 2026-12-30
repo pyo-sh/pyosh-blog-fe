@@ -24,6 +24,7 @@ interface AssetPickerModalProps {
   onSelect: (url: string) => void;
   onClose: () => void;
   priorityUrls?: string[];
+  sessionAssets?: Asset[];
 }
 
 export function AssetPickerModal({
@@ -31,6 +32,7 @@ export function AssetPickerModal({
   onSelect,
   onClose,
   priorityUrls = [],
+  sessionAssets = [],
 }: AssetPickerModalProps) {
   const [page, setPage] = useState(1);
   const [selectedAssetId, setSelectedAssetId] = useState<number | null>(null);
@@ -73,6 +75,17 @@ export function AssetPickerModal({
   });
 
   const rawAssets = assetsQuery.data?.data ?? [];
+  const sessionCandidates = [
+    ...new Map(sessionAssets.map((asset) => [asset.id, asset])).values(),
+  ]
+    .filter((asset) => !rawAssets.some((listed) => listed.id === asset.id))
+    .filter(
+      (asset) =>
+        (!categoryId || asset.category.id === categoryId) &&
+        (!trimmedSearch ||
+          `${asset.displayName ?? ""} ${asset.url}`.includes(trimmedSearch)),
+    );
+  const selectionCandidates = [...sessionCandidates, ...rawAssets];
   const assets = useMemo(() => {
     if (!currentPostFirst || priorityUrlSet.size === 0) {
       return rawAssets;
@@ -92,7 +105,7 @@ export function AssetPickerModal({
   const meta = assetsQuery.data?.meta;
   const categories = categoriesQuery.data ?? [];
   const selectedAsset =
-    assets.find((asset) => asset.id === selectedAssetId) ?? null;
+    selectionCandidates.find((asset) => asset.id === selectedAssetId) ?? null;
 
   useEffect(() => {
     if (!isOpen) {
@@ -107,14 +120,6 @@ export function AssetPickerModal({
   useEffect(() => {
     setPage(1);
   }, [categoryId, trimmedSearch]);
-
-  useEffect(() => {
-    setSelectedAssetId((current) =>
-      current && rawAssets.some((asset) => asset.id === current)
-        ? current
-        : null,
-    );
-  }, [rawAssets]);
 
   return (
     <Modal
@@ -194,6 +199,24 @@ export function AssetPickerModal({
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
+          {sessionCandidates.length > 0 && (
+            <section aria-label="현재 글 첨부" className="mb-5">
+              <h3 className="mb-2 text-sm text-text-2">
+                현재 글 첨부 · 글 저장 시 보존
+              </h3>
+              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                {sessionCandidates.map((asset) => (
+                  <AssetPickerCard
+                    key={asset.id}
+                    asset={asset}
+                    isPriority
+                    isSelected={selectedAssetId === asset.id}
+                    onSelect={() => setSelectedAssetId(asset.id)}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
           {categoriesQuery.isError ? (
             <div className="mb-4 rounded-2xl border border-warning-1/20 bg-warning-1/10 px-4 py-3 text-sm text-warning-1">
               {getErrorMessage(
@@ -430,7 +453,7 @@ function AssetPickerCard({
         ) : (
           // eslint-disable-next-line @next/next/no-img-element -- arbitrary admin asset hosts are allowed
           <img
-            src={asset.url}
+            src={normalizeAssetUrl(asset.url)}
             alt={getAssetDisplayName(asset)}
             className="h-full w-full object-cover"
             onError={() => setHasError(true)}

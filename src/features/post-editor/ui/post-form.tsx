@@ -1,7 +1,13 @@
 "use client";
 
 import type { FormEvent, ReactNode } from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { Icon } from "@iconify/react/offline";
 import archiveLinear from "@iconify-icons/solar/archive-linear";
 import checkCircleLinear from "@iconify-icons/solar/check-circle-linear";
@@ -20,24 +26,29 @@ import { PublishConfirmModal } from "./publish-confirm-modal";
 import { TagChipInput } from "./tag-chip-input";
 import { ThumbnailUploader } from "./thumbnail-uploader";
 import {
-  createPendingImage,
-  getPendingImageIds,
-  resolvePreviewContent,
-  syncPendingImagesWithContent,
-  uploadPendingImages,
-  validatePendingImageFile,
-  type PendingImage,
-} from "../lib/image-handler";
+  attachmentRanges,
+  legacyAttachmentComments,
+} from "../lib/attachment-ranges";
+import { imageDestinations } from "../lib/image-destinations";
 import {
-  insertMarkdownImage,
-  insertMarkdownImages,
-} from "../lib/markdown-commands";
+  AttachmentQueue,
+  getPendingImageIds,
+  validatePendingImageFile,
+} from "../lib/image-handler";
+import { insertMarkdownImage } from "../lib/markdown-commands";
+import { PostEditSession, thumbnailField } from "../lib/post-edit-session";
 import {
   mapPostToFormValues,
   type PostFormValues,
 } from "../lib/post-form-values";
 import type { EditorView } from "@codemirror/view";
-import { AssetPickerModal } from "@entities/asset";
+import type { InvalidAssetReference } from "@shared/api/types";
+import {
+  adminAssetKeys,
+  fetchAssetCategories,
+  findAssetCategoryByKey,
+  AssetPickerModal,
+} from "@entities/asset";
 import { type Asset } from "@entities/asset";
 import {
   adminCategoryKeys,
@@ -52,6 +63,7 @@ import {
   type CreatePostBody,
   type PostDetail,
 } from "@entities/post";
+import { ApiResponseError } from "@shared/api";
 import { normalizeAssetUrl, toCanonicalAssetUrl } from "@shared/lib/asset-url";
 import { getErrorMessage } from "@shared/lib/get-error-message";
 import { cn } from "@shared/lib/style-utils";
@@ -88,6 +100,17 @@ const DEFAULT_VALUES: PostFormValues = {
   contentMd: "",
 };
 
+type PostMetadata = Omit<PostFormValues, "contentMd" | "thumbnailUrl">;
+type AttachmentRow = { id: string; kind: "body" | "thumbnail" | "legacy" };
+
+function postMetadata({
+  contentMd: _contentMd,
+  thumbnailUrl: _thumbnailUrl,
+  ...fields
+}: PostFormValues): PostMetadata {
+  return fields;
+}
+
 const COMMENT_STATUS_OPTIONS: Array<{
   label: string;
   value: "open" | "locked" | "disabled";
@@ -104,7 +127,6 @@ const TABS: Array<{ id: EditorTab; label: string }> = [
   { id: "editor-only", label: "에디터" },
 ];
 
-const REMOVED_PENDING_IMAGE_TTL_MS = 30_000;
 const EDITOR_INLINE_PREVIEW_MEDIA_QUERY = "(min-width: 67.5rem)";
 const PAGE_TAB_CLASS =
   "inline-flex h-8 items-center justify-center rounded-md px-3.5 border-none bg-transparent text-[13px] font-medium leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-1/20";
@@ -146,19 +168,13 @@ function buildPayload(values: PostFormValues): CreatePostBody {
 }
 
 function extractMarkdownImageUrls(contentMd: string): string[] {
-  const urls: string[] = [];
-  const imagePattern = /!\[[^\]]*]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
-
-  contentMd.replace(imagePattern, (_match, url: string) => {
-    const normalized = toCanonicalAssetUrl(url);
-    if (normalized && !normalized.startsWith("pending-upload:")) {
-      urls.push(normalized);
-    }
-
-    return "";
-  });
-
-  return [...new Set(urls)];
+  return [
+    ...new Set(
+      imageDestinations(contentMd)
+        .map(({ url }) => toCanonicalAssetUrl(url))
+        .filter((url) => url && !/^pending-upload:/i.test(url)),
+    ),
+  ];
 }
 
 function sortCategories(categories: Category[]): Category[] {
@@ -310,7 +326,16 @@ function MetaFormRow({
   );
 }
 
-export function PostForm({
+export function PostForm(props: PostFormProps) {
+  return (
+    <PostFormSession
+      key={`${props.mode ?? "create"}:${props.postId ?? "new"}`}
+      {...props}
+    />
+  );
+}
+
+function PostFormSession({
   mode = "create",
   postId,
   initialValues,
@@ -328,13 +353,13 @@ export function PostForm({
     [nextInitialValues],
   );
   const initialStatusRef = useRef(nextInitialValues.status);
-  const hydrationRef = useRef({
-    postId,
-    signature: nextInitialSignature,
-  });
-  const [values, setValues] = useState<PostFormValues>(nextInitialValues);
+  const hydrationSignature = useRef(nextInitialSignature);
+  const [metadata, setMetadata] = useState(() =>
+    postMetadata(nextInitialValues),
+  );
+  const metadataRef = useRef(metadata);
+  const [metadataDirty, setMetadataDirty] = useState(false);
   const [activeTab, setActiveTab] = useState<EditorTab>("all");
-  const [isDirty, setIsDirty] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [pendingIntent, setPendingIntent] = useState<SubmitIntent | null>(null);
   const [showPublishConfirm, setShowPublishConfirm] = useState(false);
@@ -343,49 +368,94 @@ export function PostForm({
   const [showThumbnailPicker, setShowThumbnailPicker] = useState(false);
   const [isDesktopPreview, setIsDesktopPreview] = useState(false);
   const [editorView, setEditorView] = useState<EditorView | null>(null);
-  const [pendingImages, setPendingImages] = useState<Map<string, PendingImage>>(
-    () => new Map(),
+  const [queue] = useState(
+    () =>
+      new AttachmentQueue(undefined, async (kind) => {
+        const categories = await queryClient.ensureQueryData({
+          queryKey: adminAssetKeys.categories(),
+          queryFn: fetchAssetCategories,
+        });
+        const category = findAssetCategoryByKey(
+          categories,
+          kind === "thumbnail" ? "thumbnail" : "default",
+        );
+        if (!category)
+          throw new Error(
+            "첨부 기본 분류를 불러오지 못했습니다. 다시 시도하세요.",
+          );
+
+        return category.id;
+      }),
   );
-  const pendingImagesRef = useRef(pendingImages);
-  const removedPendingImagesRef = useRef<Map<string, PendingImage>>(new Map());
-  const removedPendingImageTimersRef = useRef<Map<string, number>>(new Map());
+  const pendingImages = useSyncExternalStore(
+    queue.subscribe,
+    queue.getSnapshot,
+    queue.getSnapshot,
+  );
+  const [session] = useState(
+    () => new PostEditSession(nextInitialValues, queue),
+  );
+  const editorState = useSyncExternalStore(
+    session.subscribe,
+    session.getSnapshot,
+    session.getSnapshot,
+  );
+  const thumbnail = editorState.field(thumbnailField);
+  const ranges = editorState.field(attachmentRanges);
+  const previewContent = editorState.doc.toString();
+  const values = {
+    ...metadata,
+    contentMd: previewContent,
+    thumbnailUrl: thumbnail.url,
+  };
+  const isDirty = metadataDirty || session.isDirty(editorState);
+  const mountedRef = useRef(true);
+  const [invalidReferences, setInvalidReferences] = useState<
+    InvalidAssetReference[]
+  >([]);
+  const fileReselectRef = useRef<HTMLInputElement | null>(null);
+  const reselectTargetRef = useRef<AttachmentRow | null>(null);
+  const recoveryReferenceRef = useRef<InvalidAssetReference | null>(null);
 
   useEffect(() => {
-    pendingImagesRef.current = pendingImages;
-  }, [pendingImages]);
+    mountedRef.current = true;
+    session.start();
+
+    return () => {
+      mountedRef.current = false;
+      session.stop();
+    };
+  }, [session]);
 
   useEffect(() => {
-    const recordChanged =
-      mode === "edit" && hydrationRef.current.postId !== postId;
-    const initialChanged =
-      hydrationRef.current.signature !== nextInitialSignature;
-
-    if (recordChanged || (!isDirty && initialChanged)) {
-      setValues(nextInitialValues);
-      setIsDirty(false);
-      initialStatusRef.current = nextInitialValues.status;
-      hydrationRef.current = {
-        postId,
-        signature: nextInitialSignature,
-      };
-    }
-  }, [isDirty, mode, nextInitialSignature, nextInitialValues, postId]);
-
-  useEffect(() => {
-    if (!isDirty) {
+    if (
+      isDirty ||
+      editorState.readOnly ||
+      hydrationSignature.current === nextInitialSignature
+    )
       return;
-    }
+    hydrationSignature.current = nextInitialSignature;
+    initialStatusRef.current = nextInitialValues.status;
+    metadataRef.current = postMetadata(nextInitialValues);
+    setMetadata(metadataRef.current);
+    session.reset(nextInitialValues);
+  }, [
+    editorState.readOnly,
+    isDirty,
+    nextInitialSignature,
+    nextInitialValues,
+    session,
+  ]);
 
+  useEffect(() => {
+    if (!isDirty) return;
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = "";
     };
-
     window.addEventListener("beforeunload", handleBeforeUnload);
 
-    return () => {
-      window.removeEventListener("beforeunload", handleBeforeUnload);
-    };
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
   }, [isDirty]);
 
   useEffect(() => {
@@ -406,84 +476,27 @@ export function PostForm({
     };
   }, []);
 
-  useEffect(() => {
-    setPendingImages((current) => {
-      const activeIds = new Set(getPendingImageIds(values.contentMd));
-      const restored = new Map(current);
-
-      activeIds.forEach((id) => {
-        if (restored.has(id)) {
-          return;
-        }
-
-        const removed = removedPendingImagesRef.current.get(id);
-
-        if (!removed) {
-          return;
-        }
-
-        const timeoutId = removedPendingImageTimersRef.current.get(id);
-
-        if (timeoutId !== undefined) {
-          window.clearTimeout(timeoutId);
-          removedPendingImageTimersRef.current.delete(id);
-        }
-
-        removedPendingImagesRef.current.delete(id);
-        restored.set(id, {
-          ...removed,
-          blobUrl: URL.createObjectURL(removed.file),
-        });
-      });
-
-      const synced = syncPendingImagesWithContent(values.contentMd, restored);
-
-      synced.removedImages.forEach((image, id) => {
-        removedPendingImagesRef.current.set(id, image);
-
-        if (removedPendingImageTimersRef.current.has(id)) {
-          window.clearTimeout(removedPendingImageTimersRef.current.get(id));
-        }
-
-        const timeoutId = window.setTimeout(() => {
-          removedPendingImagesRef.current.delete(id);
-          removedPendingImageTimersRef.current.delete(id);
-        }, REMOVED_PENDING_IMAGE_TTL_MS);
-
-        removedPendingImageTimersRef.current.set(id, timeoutId);
-      });
-
-      return synced.pendingImages;
-    });
-  }, [values.contentMd]);
-
-  useEffect(() => {
-    return () => {
-      removedPendingImageTimersRef.current.forEach((timeoutId) => {
-        window.clearTimeout(timeoutId);
-      });
-      pendingImagesRef.current.forEach((image) => {
-        URL.revokeObjectURL(image.blobUrl);
-      });
-    };
-  }, []);
-
+  const assetCategoriesQuery = useQuery({
+    queryKey: adminAssetKeys.categories(),
+    queryFn: fetchAssetCategories,
+  });
   const categoriesQuery = useQuery({
     queryKey: adminCategoryKeys.tree(),
     queryFn: () => fetchCategoriesAdmin(),
   });
 
+  const invalidateSavedPost = (id: number) =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: adminAssetKeys.all() }),
+      queryClient.invalidateQueries({ queryKey: adminPostKeys.all() }),
+      queryClient.invalidateQueries({ queryKey: adminPostKeys.detail(id) }),
+      queryClient.invalidateQueries({ queryKey: adminCategoryKeys.all() }),
+      queryClient.invalidateQueries({ queryKey: publicCategoryKeys.all() }),
+    ]);
+
   const mutation = useMutation({
     mutationFn: async (nextValues: PostFormValues) => {
-      const uploaded = await uploadPendingImages(
-        nextValues.contentMd,
-        pendingImages,
-        setPendingImages,
-      );
-      const payload = buildPayload({
-        ...nextValues,
-        contentMd: uploaded.contentMd,
-      });
+      const payload = buildPayload(nextValues);
 
       if (mode === "edit") {
         if (postId === undefined) {
@@ -496,37 +509,36 @@ export function PostForm({
       return createPost(payload);
     },
     onSuccess: async (post) => {
-      const persistedValues = mapPostToFormValues(post);
+      if (!mountedRef.current) {
+        await invalidateSavedPost(post.id);
 
-      pendingImagesRef.current.forEach((image) => {
-        URL.revokeObjectURL(image.blobUrl);
-      });
-      removedPendingImageTimersRef.current.forEach((timeoutId) => {
-        window.clearTimeout(timeoutId);
-      });
-      removedPendingImagesRef.current.clear();
-      removedPendingImageTimersRef.current.clear();
-      setValues(persistedValues);
-      setPendingImages(new Map());
-      setIsDirty(false);
+        return;
+      }
+      const persistedValues = mapPostToFormValues(post);
+      metadataRef.current = postMetadata(persistedValues);
+      setMetadata(metadataRef.current);
+      setMetadataDirty(false);
+      session.acceptSaved(persistedValues);
+      setInvalidReferences([]);
       initialStatusRef.current = persistedValues.status;
       setPendingIntent(null);
       setShowPublishConfirm(false);
-      hydrationRef.current = {
-        postId: post.id,
-        signature: JSON.stringify(persistedValues),
-      };
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: adminPostKeys.all() }),
-        queryClient.invalidateQueries({
-          queryKey: adminPostKeys.detail(post.id),
-        }),
-        queryClient.invalidateQueries({ queryKey: adminCategoryKeys.all() }),
-        queryClient.invalidateQueries({ queryKey: publicCategoryKeys.all() }),
-      ]);
-      onSuccess?.(post);
+      hydrationSignature.current = nextInitialSignature;
+      await invalidateSavedPost(post.id);
+      if (mountedRef.current) onSuccess?.(post);
+    },
+    onSettled: () => {
+      session.endSave();
     },
     onError: (error) => {
+      if (!mountedRef.current) return;
+      setShowPublishConfirm(false);
+      if (error instanceof ApiResponseError && error.invalidReferences) {
+        setInvalidReferences(error.invalidReferences);
+        setSubmitError(
+          "사용할 수 없는 이미지가 있습니다. 아래 항목을 다시 선택하거나 주소를 교체·제거하세요.",
+        );
+      }
       setPendingIntent(null);
       toast.error(getErrorMessage(error, "글 저장에 실패했습니다."));
     },
@@ -566,81 +578,157 @@ export function PostForm({
   const isCategoryUnavailable =
     categoriesQuery.isPending ||
     (!categoriesQuery.isError && categories.length === 0);
-  const previewContent = useMemo(
-    () => resolvePreviewContent(values.contentMd, pendingImages),
-    [pendingImages, values.contentMd],
-  );
+  const shouldScanAssetUrls = pendingImages.size > 0 || showThumbnailPicker;
   const currentPostAssetUrls = useMemo(
-    () => extractMarkdownImageUrls(values.contentMd),
-    [values.contentMd],
+    () => (shouldScanAssetUrls ? extractMarkdownImageUrls(previewContent) : []),
+    [previewContent, shouldScanAssetUrls],
   );
-  const pendingImageCount = useMemo(
-    () =>
-      Array.from(new Set(getPendingImageIds(values.contentMd))).filter((id) =>
-        pendingImages.has(id),
-      ).length,
-    [pendingImages, values.contentMd],
+  const legacyIds = useMemo(() => {
+    const ids = new Set([
+      ...getPendingImageIds(previewContent),
+      ...legacyAttachmentComments(previewContent).map(({ id }) => id),
+    ]);
+
+    return [...ids].filter((id) => session.legacyTargets(id).length > 0);
+  }, [previewContent, ranges, session]);
+  const ownedIds = new Set(ranges.map(({ uploadId }) => uploadId));
+  const visibleBodyUploads = new Set([
+    ...ownedIds,
+    ...[...pendingImages.values()]
+      .filter(
+        ({ kind, uploadedUrl }) =>
+          kind === "body" &&
+          uploadedUrl &&
+          currentPostAssetUrls.includes(uploadedUrl),
+      )
+      .map(({ id }) => id),
+  ]);
+  const rows: AttachmentRow[] = [
+    ...[...visibleBodyUploads].map(
+      (id): AttachmentRow => ({ id, kind: "body" }),
+    ),
+    ...legacyIds.map((id): AttachmentRow => ({ id, kind: "legacy" })),
+  ];
+  if (thumbnail.uploadId)
+    rows.push({ id: thumbnail.uploadId, kind: "thumbnail" });
+  const currentPostAssets = [...pendingImages.values()].flatMap((image) =>
+    image.asset &&
+    (visibleBodyUploads.has(image.id) || image.uploadedUrl === thumbnail.url)
+      ? [{ ...image.asset, createdAt: new Date().toISOString() }]
+      : [],
   );
-  const handleFieldChange = <Key extends keyof PostFormValues>(
+  const pendingImageCount = ownedIds.size + legacyIds.length;
+
+  function clearThumbnailErrors() {
+    setInvalidReferences((current) =>
+      current.filter(({ field }) => field !== "thumbnailUrl"),
+    );
+  }
+
+  function handleFieldChange<Key extends keyof PostMetadata | "thumbnailUrl">(
     key: Key,
     value: PostFormValues[Key],
-  ) => {
-    setIsDirty(true);
-    setValues((currentValues) => ({
-      ...currentValues,
-      [key]: value,
-    }));
-  };
+  ) {
+    if (session.getSnapshot().readOnly) return;
+    if (key === "thumbnailUrl" && typeof value === "string") {
+      session.setThumbnail(value);
+      clearThumbnailErrors();
+
+      return;
+    }
+    const next = { ...metadataRef.current, [key]: value };
+    metadataRef.current = next;
+    setMetadata(next);
+    setMetadataDirty(true);
+  }
+
+  function addUpload(file: File, kind: "body" | "thumbnail" = "body") {
+    const error = validatePendingImageFile(file);
+    if (error) {
+      toast.error(error);
+
+      return;
+    }
+
+    return queue.add(file, kind, {
+      displayName: file.name.replace(/\.[^./\\]+$/, ""),
+      categoryId: findAssetCategoryByKey(
+        assetCategoriesQuery.data ?? [],
+        kind === "thumbnail" ? "thumbnail" : "default",
+      )?.id,
+    });
+  }
+
+  function attachThumbnail(file: File) {
+    if (session.getSnapshot().readOnly) return;
+    const image = addUpload(file, "thumbnail");
+    if (!image) return;
+    session.attachThumbnail(image);
+    clearThumbnailErrors();
+  }
 
   function insertPendingFiles(files: FileList | File[]) {
-    if (!editorView) {
-      return;
-    }
+    if (session.getSnapshot().readOnly) return;
+    const images = Array.from(files).flatMap((file) => {
+      const image = addUpload(file);
 
-    const fileList = Array.from(files);
-    const nextPending: PendingImage[] = [];
-
-    for (const file of fileList) {
-      const validationError = validatePendingImageFile(file);
-
-      if (validationError) {
-        toast.error(validationError);
-        continue;
-      }
-
-      const pending = createPendingImage(file);
-      nextPending.push(pending);
-    }
-
-    if (nextPending.length === 0) {
-      return;
-    }
-
-    setPendingImages((current) => {
-      const next = new Map(current);
-
-      nextPending.forEach((pending) => {
-        next.set(pending.id, pending);
-      });
-
-      return next;
+      return image ? [image] : [];
     });
-    insertMarkdownImages(
-      editorView,
-      nextPending.map((pending) => ({
-        alt: pending.alt,
-        src: `pending-upload:${pending.id}`,
-      })),
-    );
-
+    if (!images.length) return;
+    session.insert(images);
     setShowImageGallery(false);
   }
 
-  function insertExistingAsset(asset: Asset) {
-    if (!editorView) {
+  function reselectAttachment(file: File, { kind, id }: AttachmentRow) {
+    const latest = session.getSnapshot();
+    if (latest.readOnly) return;
+    if (kind === "thumbnail") {
+      if (latest.field(thumbnailField).uploadId === id) attachThumbnail(file);
+
       return;
     }
+    const { targets, replaced } = session.reselectTargets(
+      id,
+      kind === "legacy",
+    );
+    if (!targets.length) return;
+    const image = addUpload(file);
+    if (image)
+      session.track(
+        targets.map((target) => ({ target, image })),
+        replaced,
+      );
+  }
 
+  function repairReference(reference: InvalidAssetReference, file?: File) {
+    const latest = session.getSnapshot();
+    if (latest.readOnly) return;
+    if (reference.field === "thumbnailUrl") {
+      if (
+        toCanonicalAssetUrl(latest.field(thumbnailField).url.trim()) !==
+        toCanonicalAssetUrl(reference.url)
+      )
+        return;
+      if (file) attachThumbnail(file);
+      else handleFieldChange("thumbnailUrl", "");
+
+      return;
+    }
+    const targets = session.imageTargets(reference.url);
+    if (!targets.length) return;
+    if (file) {
+      const image = addUpload(file);
+      if (!image) return;
+      session.track(targets.map((target) => ({ target, image })));
+    } else session.removeTargets(targets);
+
+    setInvalidReferences((current) =>
+      current.filter((item) => item !== reference),
+    );
+  }
+
+  function insertExistingAsset(asset: Asset) {
+    if (!editorView || session.getSnapshot().readOnly) return;
     const canonicalUrl = toCanonicalAssetUrl(asset.url);
     const alt =
       canonicalUrl
@@ -651,7 +739,14 @@ export function PostForm({
     setShowImageGallery(false);
   }
 
+  function rejectSubmission(message: string) {
+    setSubmitError(message);
+    setShowPublishConfirm(false);
+  }
+
   function submitWithIntent(intent: SubmitIntent) {
+    if (session.getSnapshot().readOnly) return;
+    const latest = metadataRef.current;
     const nextStatus =
       intent === "publish"
         ? "published"
@@ -659,48 +754,62 @@ export function PostForm({
           ? "archived"
           : intent === "restore-draft" || intent === "unpublish"
             ? "draft"
-            : values.status === "published" &&
+            : latest.status === "published" &&
                 initialStatusRef.current !== "published"
               ? "draft"
-              : values.status;
-    const nextValues: PostFormValues = {
-      ...values,
-      status: nextStatus,
-    };
+              : latest.status;
 
-    if (nextValues.categoryId === null) {
-      setSubmitError("카테고리를 선택하세요.");
+    if (latest.categoryId === null) {
+      rejectSubmission("카테고리를 선택하세요.");
 
       return;
     }
 
-    if (!nextValues.title.trim()) {
-      setSubmitError("제목을 입력하세요.");
+    if (!latest.title.trim()) {
+      rejectSubmission("제목을 입력하세요.");
 
       return;
     }
 
-    if (nextValues.title.trim().length > 200) {
-      setSubmitError("제목은 200자 이하로 입력하세요.");
+    if (latest.title.trim().length > 200) {
+      rejectSubmission("제목은 200자 이하로 입력하세요.");
 
       return;
     }
 
-    if (nextValues.summary.length > 200) {
-      setSubmitError("summary는 200자 이하로 입력하세요.");
+    if (latest.summary.length > 200) {
+      rejectSubmission("summary는 200자 이하로 입력하세요.");
 
       return;
     }
 
-    if (nextValues.description.length > 300) {
-      setSubmitError("description은 300자 이하로 입력하세요.");
+    if (latest.description.length > 300) {
+      rejectSubmission("description은 300자 이하로 입력하세요.");
 
       return;
     }
 
+    const snapshot = session.beginSave();
+    if (snapshot.status === "pending") {
+      rejectSubmission(
+        "첨부가 완료되지 않았습니다. 이미지 전송을 기다리거나 재시도·파일 재선택·제거 후 저장하세요.",
+      );
+
+      return;
+    }
+    if (snapshot.status === "legacy-thumbnail") {
+      rejectSubmission(
+        "썸네일에 미완료 첨부 주소가 남아 있습니다. 정보 탭에서 파일을 다시 선택하거나 URL을 교체·삭제한 뒤 저장하세요.",
+      );
+      setActiveTab("info");
+
+      return;
+    }
+    if (snapshot.status !== "ready") return;
     setSubmitError(null);
     setPendingIntent(intent);
-    mutation.mutate(nextValues);
+    setInvalidReferences([]);
+    mutation.mutate({ ...latest, ...snapshot.content, status: nextStatus });
   }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -735,285 +844,328 @@ export function PostForm({
         onSubmit={handleSubmit}
         className="flex h-full min-h-0 flex-col overflow-hidden bg-background-1"
       >
-        <div className="border-b border-border-4 bg-background-2 px-3 py-2">
-          <div className="flex flex-wrap items-center gap-1">
-            {TABS.map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={cn(
-                  PAGE_TAB_CLASS,
-                  activeTab === tab.id
-                    ? "bg-primary-1 text-white hover:bg-primary-1"
-                    : "text-text-3 hover:bg-background-3 hover:text-text-1",
-                )}
-              >
-                {tab.label}
-              </button>
-            ))}
-            {isDirty ? (
-              <span className="ml-auto rounded-full border border-warning-1/20 bg-warning-2 px-3 py-1 text-xs font-medium text-warning-1">
-                저장되지 않은 변경
-              </span>
-            ) : null}
+        <fieldset disabled={editorState.readOnly} className="contents">
+          <div className="border-b border-border-4 bg-background-2 px-3 py-2">
+            <div className="flex flex-wrap items-center gap-1">
+              {TABS.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={cn(
+                    PAGE_TAB_CLASS,
+                    activeTab === tab.id
+                      ? "bg-primary-1 text-white hover:bg-primary-1"
+                      : "text-text-3 hover:bg-background-3 hover:text-text-1",
+                  )}
+                >
+                  {tab.label}
+                </button>
+              ))}
+              {isDirty ? (
+                <span className="ml-auto rounded-full border border-warning-1/20 bg-warning-2 px-3 py-1 text-xs font-medium text-warning-1">
+                  저장되지 않은 변경
+                </span>
+              ) : null}
+            </div>
           </div>
-        </div>
 
-        {shouldRenderTitleField ? (
-          <div className="flex items-center border-b border-border-4 px-6 pb-3 pt-4">
-            <input
-              id="title"
-              name="title"
-              type="text"
-              maxLength={200}
-              value={values.title}
-              onChange={(event) =>
-                handleFieldChange("title", event.target.value)
-              }
-              placeholder="제목을 입력하세요"
-              aria-label="제목"
-              className="h-16 w-full border-b-2 border-transparent bg-transparent px-0 py-3 text-[1.8rem] font-semibold tracking-[-0.03em] text-text-1 outline-none transition-colors placeholder:text-text-4 focus:border-primary-1 md:text-[2rem]"
-            />
-          </div>
-        ) : null}
-
-        {submitError ? (
-          <div className="mx-5 mt-5 rounded-2xl border border-negative-1/20 bg-negative-1/5 px-4 py-3 text-sm text-negative-1 md:mx-6">
-            {submitError}
-          </div>
-        ) : null}
-
-        {categoriesQuery.isError ? (
-          <div className="mx-5 mt-5 rounded-2xl border border-negative-1/20 bg-negative-1/5 px-4 py-3 text-sm text-negative-1 md:mx-6">
-            {getErrorMessage(
-              categoriesQuery.error,
-              "카테고리 목록을 불러오지 못했습니다.",
-            )}
-          </div>
-        ) : null}
-
-        {!categoriesQuery.isPending && categories.length === 0 ? (
-          <div className="mx-5 mt-5 rounded-2xl border border-warning-1/20 bg-warning-2 px-4 py-3 text-sm text-warning-1 md:mx-6">
-            카테고리를 먼저 생성하세요.
-          </div>
-        ) : null}
-
-        <div
-          className={cn(
-            "min-h-0 flex-1",
-            activeTab === "all"
-              ? "overflow-y-auto"
-              : "flex flex-col overflow-hidden",
-          )}
-        >
-          {activeTab === "all" ? (
-            <section className="border-b border-border-4 px-6 py-3">
-              <div className="flex flex-wrap items-center gap-4">
-                <CompactMetaLabel label="카테고리">
-                  <div className="min-w-40">
-                    <DropSelect
-                      value={values.categoryId}
-                      options={categoryOptions}
-                      disabled={categoriesQuery.isPending}
-                      ariaLabel="카테고리"
-                      placeholder={
-                        categoriesQuery.isPending
-                          ? "카테고리 불러오는 중..."
-                          : "카테고리 선택"
-                      }
-                      className="w-full"
-                      triggerClassName="rounded-lg text-[13px] text-text-2 focus-visible:border-primary-1"
-                      optionClassName="text-[13px] text-text-2"
-                      onChange={(value) =>
-                        handleFieldChange("categoryId", value)
-                      }
-                    />
-                  </div>
-                </CompactMetaLabel>
-
-                <CompactMetaLabel label="태그">
-                  <div className="min-w-64 flex-1">
-                    <TagChipInput
-                      value={values.tags}
-                      showHelperText={false}
-                      onChange={(nextTags) =>
-                        handleFieldChange("tags", nextTags)
-                      }
-                    />
-                  </div>
-                </CompactMetaLabel>
-
-                <CompactMetaLabel label="썸네일">
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowThumbnailPicker(true)}
-                      className="inline-flex h-10 w-10 items-center justify-center whitespace-nowrap rounded-[0.7rem] border border-border-3 bg-background-1 text-xs font-medium text-text-2 transition-colors hover:border-border-2 hover:text-text-1"
-                      aria-label="에셋 갤러리"
-                    >
-                      <Icon
-                        icon={galleryWideLinear}
-                        width="14"
-                        aria-hidden="true"
-                      />
-                    </button>
-                    <div className="overflow-hidden rounded-[0.6rem] border border-border-3 bg-background-2">
-                      {values.thumbnailUrl ? (
-                        // eslint-disable-next-line @next/next/no-img-element -- arbitrary admin preview URLs are allowed
-                        <img
-                          src={normalizeAssetUrl(values.thumbnailUrl)}
-                          alt="썸네일 미리보기"
-                          className="h-9 w-12 object-cover"
-                        />
-                      ) : (
-                        <div className="flex h-9 w-12 items-center justify-center text-[10px] text-text-4">
-                          없음
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </CompactMetaLabel>
-
-                <CompactMetaLabel label="상태">
-                  <div className="flex items-center gap-1">
-                    {(["draft", "published"] as const).map((status) => (
-                      <button
-                        key={status}
-                        type="button"
-                        onClick={() => {
-                          if (status === "published") {
-                            setShowPublishConfirm(true);
-
-                            return;
-                          }
-
-                          handleFieldChange("status", status);
-                        }}
-                        className={cn(
-                          "h-10 rounded-[0.55rem] px-3 text-xs font-medium transition-colors",
-                          values.status === status
-                            ? status === "published"
-                              ? "bg-positive-1/12 text-positive-1"
-                              : "bg-background-3 text-text-1"
-                            : "border border-border-3 text-text-3 hover:bg-background-3 hover:text-text-1",
-                        )}
-                      >
-                        {status === "draft" ? "작성중" : "발행"}
-                      </button>
-                    ))}
-                  </div>
-                </CompactMetaLabel>
-
-                <CompactMetaLabel label="공개">
-                  <VisibilityToggle
-                    isPublic={values.visibility === "public"}
-                    onToggle={() =>
-                      handleFieldChange(
-                        "visibility",
-                        values.visibility === "public" ? "private" : "public",
-                      )
-                    }
-                  />
-                </CompactMetaLabel>
-
-                <CompactMetaLabel label="검색">
-                  <div className="flex items-center gap-2">
-                    <SearchIndexableToggle
-                      checked={!isPrivate && values.searchIndexable}
-                      disabled={isPrivate}
-                      onToggle={() =>
-                        handleFieldChange(
-                          "searchIndexable",
-                          !values.searchIndexable,
-                        )
-                      }
-                    />
-                    <span className="whitespace-nowrap text-xs font-medium text-text-3">
-                      {searchIndexLabel}
-                    </span>
-                  </div>
-                </CompactMetaLabel>
-
-                <CompactMetaLabel label="댓글 상태">
-                  <div className="min-w-28">
-                    <DropSelect
-                      value={values.commentStatus}
-                      options={commentStatusOptions}
-                      ariaLabel="댓글 상태"
-                      className="w-full"
-                      triggerClassName="rounded-lg text-[13px] text-text-2 focus-visible:border-primary-1"
-                      optionClassName="text-[13px] text-text-2"
-                      onChange={(value) =>
-                        handleFieldChange(
-                          "commentStatus",
-                          value as PostFormValues["commentStatus"],
-                        )
-                      }
-                    />
-                  </div>
-                </CompactMetaLabel>
-              </div>
-            </section>
+          {shouldRenderTitleField ? (
+            <div className="flex items-center border-b border-border-4 px-6 pb-3 pt-4">
+              <input
+                id="title"
+                name="title"
+                type="text"
+                maxLength={200}
+                value={values.title}
+                onChange={(event) =>
+                  handleFieldChange("title", event.target.value)
+                }
+                placeholder="제목을 입력하세요"
+                aria-label="제목"
+                className="h-16 w-full border-b-2 border-transparent bg-transparent px-0 py-3 text-[1.8rem] font-semibold tracking-[-0.03em] text-text-1 outline-none transition-colors placeholder:text-text-4 focus:border-primary-1 md:text-[2rem]"
+              />
+            </div>
           ) : null}
 
-          {activeTab === "info" ? (
-            <section className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
-              <div className="grid gap-6 lg:grid-cols-[minmax(0,1.15fr)_20rem]">
-                <div className="space-y-5">
-                  <MetaFormRow label="카테고리">
-                    <DropSelect
-                      value={values.categoryId}
-                      options={categoryOptions}
-                      disabled={categoriesQuery.isPending}
-                      ariaLabel="카테고리"
-                      placeholder={
-                        categoriesQuery.isPending
-                          ? "카테고리 불러오는 중..."
-                          : "카테고리 선택"
-                      }
-                      className="w-full"
-                      triggerClassName="rounded-lg text-[13px] text-text-2 focus-visible:border-primary-1"
-                      optionClassName="text-[13px] text-text-2"
-                      onChange={(value) =>
-                        handleFieldChange("categoryId", value)
-                      }
-                    />
-                  </MetaFormRow>
+          <div
+            className="max-h-40 overflow-y-auto px-6 py-2 text-xs"
+            aria-label="첨부 전송 상태"
+          >
+            <p className="text-text-4">
+              첨부 전송과 글 저장은 별개입니다. 새로고침·탭 닫기·화면 이동 시
+              미저장 내용과 로컬 파일은 복구되지 않습니다.
+            </p>
+            {rows.map((row) => {
+              const { id, kind } = row;
+              const unownedMarker = kind === "legacy";
+              const image = unownedMarker ? undefined : pendingImages.get(id);
 
-                  <MetaFormRow label="태그">
-                    <TagChipInput
-                      value={values.tags}
-                      onChange={(nextTags) =>
-                        handleFieldChange("tags", nextTags)
-                      }
+              return (
+                <div
+                  key={`${kind}:${id}`}
+                  className="flex flex-wrap items-center gap-2 py-1"
+                  data-attachment-id={id}
+                >
+                  <span>
+                    {image?.alt ?? id} ·{" "}
+                    {unownedMarker
+                      ? "확인할 수 없는 첨부 · 파일 다시 선택 필요"
+                      : image
+                        ? {
+                            pending: "전송 준비",
+                            uploading: "전송 중",
+                            waiting: "확인 대기",
+                            uploaded: "전송 완료 · 글 저장은 별도",
+                            error: "전송 실패",
+                            canceled: "취소됨",
+                          }[image.status]
+                        : "원본 유실 · 다시 선택 필요"}
+                  </span>
+                  {image && (
+                    <progress
+                      aria-label={`${image.alt} 전송률`}
+                      value={image.progress}
+                      max={100}
                     />
-                  </MetaFormRow>
+                  )}
+                  {image?.uploadedUrl &&
+                    ownedIds.has(id) &&
+                    image.kind === "body" && (
+                      <button type="button" onClick={() => session.resume(id)}>
+                        본문에 반영
+                      </button>
+                    )}
+                  {image?.errorMessage && (
+                    <span role="status">{image.errorMessage}</span>
+                  )}
+                  {image?.file &&
+                    !image.requiresReselection &&
+                    ["error", "canceled"].includes(image.status) && (
+                      <button type="button" onClick={() => queue.retry(id)}>
+                        재시도
+                      </button>
+                    )}
+                  {image &&
+                    ["pending", "uploading", "waiting"].includes(
+                      image.status,
+                    ) && (
+                      <button type="button" onClick={() => queue.cancel(id)}>
+                        전송 취소
+                      </button>
+                    )}
+                  {(unownedMarker ||
+                    !image ||
+                    image.requiresReselection ||
+                    image.status === "error" ||
+                    image.status === "canceled") && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        recoveryReferenceRef.current = null;
+                        reselectTargetRef.current = row;
+                        fileReselectRef.current?.click();
+                      }}
+                    >
+                      파일 다시 선택
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      kind === "thumbnail"
+                        ? handleFieldChange("thumbnailUrl", "")
+                        : session.removeAttachment(id, kind === "legacy")
+                    }
+                  >
+                    첨부 제거
+                  </button>
+                </div>
+              );
+            })}
+            <input
+              ref={fileReselectRef}
+              type="file"
+              accept="image/*"
+              hidden
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file && recoveryReferenceRef.current)
+                  repairReference(recoveryReferenceRef.current, file);
+                else if (file && reselectTargetRef.current !== null)
+                  reselectAttachment(file, reselectTargetRef.current);
+                event.target.value = "";
+              }}
+            />
+            {invalidReferences.map((reference, index) => (
+              <p role="alert" key={index}>
+                {reference.field === "thumbnailUrl" ? "썸네일" : "본문 이미지"}:{" "}
+                {reference.url} ({reference.reason}) —{" "}
+                {reference.placeholderId
+                  ? `첨부 ${reference.placeholderId}: `
+                  : ""}
+                파일을 새로 첨부해 이 주소를 교체하거나 제거하세요.
+                <button
+                  type="button"
+                  onClick={() => {
+                    recoveryReferenceRef.current = reference;
+                    reselectTargetRef.current = null;
+                    fileReselectRef.current?.click();
+                  }}
+                >
+                  이 이미지 다시 선택
+                </button>
+                <button
+                  type="button"
+                  onClick={() => repairReference(reference)}
+                >
+                  이 참조 제거
+                </button>
+              </p>
+            ))}
+          </div>
 
-                  <MetaFormRow label="공개 설정">
-                    <div className="flex items-center gap-3">
-                      <VisibilityToggle
-                        isPublic={values.visibility === "public"}
-                        onToggle={() =>
-                          handleFieldChange(
-                            "visibility",
-                            values.visibility === "public"
-                              ? "private"
-                              : "public",
-                          )
+          {submitError ? (
+            <div className="mx-5 mt-5 rounded-2xl border border-negative-1/20 bg-negative-1/5 px-4 py-3 text-sm text-negative-1 md:mx-6">
+              {submitError}
+            </div>
+          ) : null}
+
+          {categoriesQuery.isError ? (
+            <div className="mx-5 mt-5 rounded-2xl border border-negative-1/20 bg-negative-1/5 px-4 py-3 text-sm text-negative-1 md:mx-6">
+              {getErrorMessage(
+                categoriesQuery.error,
+                "카테고리 목록을 불러오지 못했습니다.",
+              )}
+            </div>
+          ) : null}
+
+          {!categoriesQuery.isPending && categories.length === 0 ? (
+            <div className="mx-5 mt-5 rounded-2xl border border-warning-1/20 bg-warning-2 px-4 py-3 text-sm text-warning-1 md:mx-6">
+              카테고리를 먼저 생성하세요.
+            </div>
+          ) : null}
+
+          <div
+            className={cn(
+              "min-h-0 flex-1",
+              activeTab === "all"
+                ? "overflow-y-auto"
+                : "flex flex-col overflow-hidden",
+            )}
+          >
+            {activeTab === "all" ? (
+              <section className="border-b border-border-4 px-6 py-3">
+                <div className="flex flex-wrap items-center gap-4">
+                  <CompactMetaLabel label="카테고리">
+                    <div className="min-w-40">
+                      <DropSelect
+                        value={values.categoryId}
+                        options={categoryOptions}
+                        disabled={categoriesQuery.isPending}
+                        ariaLabel="카테고리"
+                        placeholder={
+                          categoriesQuery.isPending
+                            ? "카테고리 불러오는 중..."
+                            : "카테고리 선택"
+                        }
+                        className="w-full"
+                        triggerClassName="rounded-lg text-[13px] text-text-2 focus-visible:border-primary-1"
+                        optionClassName="text-[13px] text-text-2"
+                        onChange={(value) =>
+                          handleFieldChange("categoryId", value)
                         }
                       />
-                      <span className="text-[13px] font-medium text-text-2">
-                        공개
-                      </span>
                     </div>
-                  </MetaFormRow>
+                  </CompactMetaLabel>
 
-                  <MetaFormRow
-                    label="검색엔진 노출"
-                    labelSuffix={searchIndexLabel}
-                  >
-                    <div className="flex items-center gap-3">
+                  <CompactMetaLabel label="태그">
+                    <div className="min-w-64 flex-1">
+                      <TagChipInput
+                        value={values.tags}
+                        showHelperText={false}
+                        onChange={(nextTags) =>
+                          handleFieldChange("tags", nextTags)
+                        }
+                      />
+                    </div>
+                  </CompactMetaLabel>
+
+                  <CompactMetaLabel label="썸네일">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowThumbnailPicker(true)}
+                        className="inline-flex h-10 w-10 items-center justify-center whitespace-nowrap rounded-[0.7rem] border border-border-3 bg-background-1 text-xs font-medium text-text-2 transition-colors hover:border-border-2 hover:text-text-1"
+                        aria-label="에셋 갤러리"
+                      >
+                        <Icon
+                          icon={galleryWideLinear}
+                          width="14"
+                          aria-hidden="true"
+                        />
+                      </button>
+                      <div className="overflow-hidden rounded-[0.6rem] border border-border-3 bg-background-2">
+                        {values.thumbnailUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element -- arbitrary admin preview URLs are allowed
+                          <img
+                            src={normalizeAssetUrl(values.thumbnailUrl)}
+                            alt="썸네일 미리보기"
+                            className="h-9 w-12 object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-9 w-12 items-center justify-center text-[10px] text-text-4">
+                            없음
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </CompactMetaLabel>
+
+                  <CompactMetaLabel label="상태">
+                    <div className="flex items-center gap-1">
+                      {(["draft", "published"] as const).map((status) => (
+                        <button
+                          key={status}
+                          type="button"
+                          onClick={() => {
+                            if (status === "published") {
+                              setShowPublishConfirm(true);
+
+                              return;
+                            }
+
+                            handleFieldChange("status", status);
+                          }}
+                          className={cn(
+                            "h-10 rounded-[0.55rem] px-3 text-xs font-medium transition-colors",
+                            values.status === status
+                              ? status === "published"
+                                ? "bg-positive-1/12 text-positive-1"
+                                : "bg-background-3 text-text-1"
+                              : "border border-border-3 text-text-3 hover:bg-background-3 hover:text-text-1",
+                          )}
+                        >
+                          {status === "draft" ? "작성중" : "발행"}
+                        </button>
+                      ))}
+                    </div>
+                  </CompactMetaLabel>
+
+                  <CompactMetaLabel label="공개">
+                    <VisibilityToggle
+                      isPublic={values.visibility === "public"}
+                      onToggle={() =>
+                        handleFieldChange(
+                          "visibility",
+                          values.visibility === "public" ? "private" : "public",
+                        )
+                      }
+                    />
+                  </CompactMetaLabel>
+
+                  <CompactMetaLabel label="검색">
+                    <div className="flex items-center gap-2">
                       <SearchIndexableToggle
                         checked={!isPrivate && values.searchIndexable}
                         disabled={isPrivate}
@@ -1024,21 +1176,14 @@ export function PostForm({
                           )
                         }
                       />
-                      <span className="text-[13px] font-medium text-text-2">
+                      <span className="whitespace-nowrap text-xs font-medium text-text-3">
                         {searchIndexLabel}
                       </span>
                     </div>
-                  </MetaFormRow>
+                  </CompactMetaLabel>
 
-                  <MetaFormRow
-                    label="댓글 상태"
-                    labelSuffix={`${
-                      COMMENT_STATUS_OPTIONS.find(
-                        (option) => option.value === values.commentStatus,
-                      )?.label ?? "열림"
-                    }: ${getCommentStatusDescription(values.commentStatus)}`}
-                  >
-                    <div className="max-w-[14rem]">
+                  <CompactMetaLabel label="댓글 상태">
+                    <div className="min-w-28">
                       <DropSelect
                         value={values.commentStatus}
                         options={commentStatusOptions}
@@ -1054,96 +1199,219 @@ export function PostForm({
                         }
                       />
                     </div>
-                  </MetaFormRow>
+                  </CompactMetaLabel>
+                </div>
+              </section>
+            ) : null}
 
-                  <MetaFormRow label="썸네일">
-                    <ThumbnailUploader
-                      value={values.thumbnailUrl}
-                      onChange={(nextValue) =>
-                        handleFieldChange("thumbnailUrl", nextValue)
-                      }
-                    />
-                  </MetaFormRow>
+            {activeTab === "info" ? (
+              <section className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+                <div className="grid gap-6 lg:grid-cols-[minmax(0,1.15fr)_20rem]">
+                  <div className="space-y-5">
+                    <MetaFormRow label="카테고리">
+                      <DropSelect
+                        value={values.categoryId}
+                        options={categoryOptions}
+                        disabled={categoriesQuery.isPending}
+                        ariaLabel="카테고리"
+                        placeholder={
+                          categoriesQuery.isPending
+                            ? "카테고리 불러오는 중..."
+                            : "카테고리 선택"
+                        }
+                        className="w-full"
+                        triggerClassName="rounded-lg text-[13px] text-text-2 focus-visible:border-primary-1"
+                        optionClassName="text-[13px] text-text-2"
+                        onChange={(value) =>
+                          handleFieldChange("categoryId", value)
+                        }
+                      />
+                    </MetaFormRow>
 
-                  <MetaFormRow label="요약 (summary)">
-                    <textarea
-                      id="summary"
-                      name="summary"
-                      maxLength={200}
-                      rows={3}
-                      value={values.summary}
-                      onChange={(event) =>
-                        handleFieldChange("summary", event.target.value)
-                      }
-                      placeholder="글 목록에 표시될 요약문을 입력하세요"
-                      aria-label="Summary"
-                      className="w-full rounded-xl border border-border-3 bg-background-1 px-3 py-2.5 text-[13px] text-text-2 outline-none transition-colors placeholder:text-text-4 focus:border-primary-1"
-                    />
-                    <div className="mt-1.5 text-right text-[11px] text-text-4">
-                      {values.summary.length} / 200자
+                    <MetaFormRow label="태그">
+                      <TagChipInput
+                        value={values.tags}
+                        onChange={(nextTags) =>
+                          handleFieldChange("tags", nextTags)
+                        }
+                      />
+                    </MetaFormRow>
+
+                    <MetaFormRow label="공개 설정">
+                      <div className="flex items-center gap-3">
+                        <VisibilityToggle
+                          isPublic={values.visibility === "public"}
+                          onToggle={() =>
+                            handleFieldChange(
+                              "visibility",
+                              values.visibility === "public"
+                                ? "private"
+                                : "public",
+                            )
+                          }
+                        />
+                        <span className="text-[13px] font-medium text-text-2">
+                          공개
+                        </span>
+                      </div>
+                    </MetaFormRow>
+
+                    <MetaFormRow
+                      label="검색엔진 노출"
+                      labelSuffix={searchIndexLabel}
+                    >
+                      <div className="flex items-center gap-3">
+                        <SearchIndexableToggle
+                          checked={!isPrivate && values.searchIndexable}
+                          disabled={isPrivate}
+                          onToggle={() =>
+                            handleFieldChange(
+                              "searchIndexable",
+                              !values.searchIndexable,
+                            )
+                          }
+                        />
+                        <span className="text-[13px] font-medium text-text-2">
+                          {searchIndexLabel}
+                        </span>
+                      </div>
+                    </MetaFormRow>
+
+                    <MetaFormRow
+                      label="댓글 상태"
+                      labelSuffix={`${
+                        COMMENT_STATUS_OPTIONS.find(
+                          (option) => option.value === values.commentStatus,
+                        )?.label ?? "열림"
+                      }: ${getCommentStatusDescription(values.commentStatus)}`}
+                    >
+                      <div className="max-w-[14rem]">
+                        <DropSelect
+                          value={values.commentStatus}
+                          options={commentStatusOptions}
+                          ariaLabel="댓글 상태"
+                          className="w-full"
+                          triggerClassName="rounded-lg text-[13px] text-text-2 focus-visible:border-primary-1"
+                          optionClassName="text-[13px] text-text-2"
+                          onChange={(value) =>
+                            handleFieldChange(
+                              "commentStatus",
+                              value as PostFormValues["commentStatus"],
+                            )
+                          }
+                        />
+                      </div>
+                    </MetaFormRow>
+
+                    <MetaFormRow label="썸네일">
+                      <ThumbnailUploader
+                        value={values.thumbnailUrl}
+                        onFile={attachThumbnail}
+                        attachment={
+                          thumbnail.uploadId
+                            ? pendingImages.get(thumbnail.uploadId)
+                            : undefined
+                        }
+                        onCancelUpload={() => {
+                          const { uploadId } = session
+                            .getSnapshot()
+                            .field(thumbnailField);
+                          if (uploadId && !session.getSnapshot().readOnly)
+                            queue.cancel(uploadId);
+                        }}
+                        onRetry={() => {
+                          const { uploadId } = session
+                            .getSnapshot()
+                            .field(thumbnailField);
+                          if (uploadId && !session.getSnapshot().readOnly)
+                            queue.retry(uploadId);
+                        }}
+                        sessionAssets={currentPostAssets}
+                        onChange={(nextValue) =>
+                          handleFieldChange("thumbnailUrl", nextValue)
+                        }
+                      />
+                    </MetaFormRow>
+
+                    <MetaFormRow label="요약 (summary)">
+                      <textarea
+                        id="summary"
+                        name="summary"
+                        maxLength={200}
+                        rows={3}
+                        value={values.summary}
+                        onChange={(event) =>
+                          handleFieldChange("summary", event.target.value)
+                        }
+                        placeholder="글 목록에 표시될 요약문을 입력하세요"
+                        aria-label="Summary"
+                        className="w-full rounded-xl border border-border-3 bg-background-1 px-3 py-2.5 text-[13px] text-text-2 outline-none transition-colors placeholder:text-text-4 focus:border-primary-1"
+                      />
+                      <div className="mt-1.5 text-right text-[11px] text-text-4">
+                        {values.summary.length} / 200자
+                      </div>
+                    </MetaFormRow>
+
+                    <MetaFormRow label="설명 (description)">
+                      <textarea
+                        id="description"
+                        name="description"
+                        maxLength={300}
+                        rows={4}
+                        value={values.description}
+                        onChange={(event) =>
+                          handleFieldChange("description", event.target.value)
+                        }
+                        placeholder="검색엔진에 표시될 설명을 입력하세요"
+                        aria-label="Description"
+                        className="w-full rounded-xl border border-border-3 bg-background-1 px-3 py-2.5 text-[13px] text-text-2 outline-none transition-colors placeholder:text-text-4 focus:border-primary-1"
+                      />
+                      <div className="mt-1.5 text-right text-[11px] text-text-4">
+                        {values.description.length} / 300자
+                      </div>
+                    </MetaFormRow>
+
+                    <div className="border-t border-border-4 pt-5">
+                      <p className="mb-3 text-[11px] font-semibold uppercase tracking-[0.18em] text-text-4">
+                        글 목록 아이템 미리보기
+                      </p>
+                      <PostCardPreview
+                        title={values.title}
+                        categoryName={selectedCategoryName}
+                        tags={values.tags}
+                        thumbnailUrl={values.thumbnailUrl}
+                        summary={values.summary}
+                        visibility={values.visibility}
+                        searchIndexable={values.searchIndexable}
+                        status={values.status}
+                      />
                     </div>
-                  </MetaFormRow>
+                  </div>
 
-                  <MetaFormRow label="설명 (description)">
-                    <textarea
-                      id="description"
-                      name="description"
-                      maxLength={300}
-                      rows={4}
-                      value={values.description}
-                      onChange={(event) =>
-                        handleFieldChange("description", event.target.value)
-                      }
-                      placeholder="검색엔진에 표시될 설명을 입력하세요"
-                      aria-label="Description"
-                      className="w-full rounded-xl border border-border-3 bg-background-1 px-3 py-2.5 text-[13px] text-text-2 outline-none transition-colors placeholder:text-text-4 focus:border-primary-1"
-                    />
-                    <div className="mt-1.5 text-right text-[11px] text-text-4">
-                      {values.description.length} / 300자
+                  <div>
+                    <div className="rounded-[1.1rem] border border-border-3 bg-background-2 p-4">
+                      <p className="mb-3 text-[11px] font-semibold uppercase tracking-[0.18em] text-text-4">
+                        글 목록 미리보기
+                      </p>
+                      <PostCardPreview
+                        title={values.title}
+                        categoryName={selectedCategoryName}
+                        tags={values.tags}
+                        thumbnailUrl={values.thumbnailUrl}
+                        summary={values.summary}
+                        visibility={values.visibility}
+                        searchIndexable={values.searchIndexable}
+                        status={values.status}
+                        compact
+                      />
                     </div>
-                  </MetaFormRow>
-
-                  <div className="border-t border-border-4 pt-5">
-                    <p className="mb-3 text-[11px] font-semibold uppercase tracking-[0.18em] text-text-4">
-                      글 목록 아이템 미리보기
-                    </p>
-                    <PostCardPreview
-                      title={values.title}
-                      categoryName={selectedCategoryName}
-                      tags={values.tags}
-                      thumbnailUrl={values.thumbnailUrl}
-                      summary={values.summary}
-                      visibility={values.visibility}
-                      searchIndexable={values.searchIndexable}
-                      status={values.status}
-                    />
                   </div>
                 </div>
+              </section>
+            ) : null}
 
-                <div>
-                  <div className="rounded-[1.1rem] border border-border-3 bg-background-2 p-4">
-                    <p className="mb-3 text-[11px] font-semibold uppercase tracking-[0.18em] text-text-4">
-                      글 목록 미리보기
-                    </p>
-                    <PostCardPreview
-                      title={values.title}
-                      categoryName={selectedCategoryName}
-                      tags={values.tags}
-                      thumbnailUrl={values.thumbnailUrl}
-                      summary={values.summary}
-                      visibility={values.visibility}
-                      searchIndexable={values.searchIndexable}
-                      status={values.status}
-                      compact
-                    />
-                  </div>
-                </div>
-              </div>
-            </section>
-          ) : null}
-
-          {shouldRenderEditor ? (
             <section
+              hidden={!shouldRenderEditor}
               className={cn("min-h-0", activeTab === "all" ? "" : "flex-1")}
             >
               <div
@@ -1157,11 +1425,11 @@ export function PostForm({
               >
                 <div className="min-h-0 min-w-0 h-full">
                   <MarkdownEditor
+                    session={session}
                     pendingImageCount={pendingImageCount}
                     labelId="contentMdLabel"
-                    value={values.contentMd}
+                    value={previewContent}
                     onEditorReady={setEditorView}
-                    onChange={(value) => handleFieldChange("contentMd", value)}
                     onImageButtonClick={() => setShowImageGallery(true)}
                     onImageFiles={insertPendingFiles}
                     className="h-full min-h-0 [&_.cm-editor]:h-full [&_.cm-editor]:min-h-0 [&_.cm-scroller]:h-full [&_.cm-scroller]:min-h-0"
@@ -1181,85 +1449,85 @@ export function PostForm({
                 ) : null}
               </div>
             </section>
-          ) : null}
-        </div>
+          </div>
 
-        <div className="border-t border-border-3 bg-background-2 px-6 py-3">
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
-            <div className="flex flex-wrap items-center gap-3">
-              {onCancel ? (
+          <div className="border-t border-border-3 bg-background-2 px-6 py-3">
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+              <div className="flex flex-wrap items-center gap-3">
+                {onCancel ? (
+                  <button
+                    type="button"
+                    onClick={onCancel}
+                    className={SECONDARY_BUTTON_CLASS}
+                  >
+                    {cancelLabel ?? "취소"}
+                  </button>
+                ) : null}
                 <button
                   type="button"
-                  onClick={onCancel}
+                  disabled={mutation.isPending || isCategoryUnavailable}
+                  onClick={() => submitWithIntent(secondaryAction.intent)}
                   className={SECONDARY_BUTTON_CLASS}
                 >
-                  {cancelLabel ?? "취소"}
+                  <Icon icon={archiveLinear} width="16" aria-hidden="true" />
+                  {secondaryAction.label}
                 </button>
-              ) : null}
-              <button
-                type="button"
-                disabled={mutation.isPending || isCategoryUnavailable}
-                onClick={() => submitWithIntent(secondaryAction.intent)}
-                className={SECONDARY_BUTTON_CLASS}
-              >
-                <Icon icon={archiveLinear} width="16" aria-hidden="true" />
-                {secondaryAction.label}
-              </button>
-              <button
-                type="submit"
-                disabled={mutation.isPending || isCategoryUnavailable}
-                className={SECONDARY_BUTTON_CLASS}
-              >
-                <Icon icon={disketteLinear} width="16" aria-hidden="true" />
-                {mutation.isPending && pendingIntent === "save"
-                  ? "저장 중"
-                  : "저장"}
-              </button>
-              {!isDesktopPreview &&
-              (activeTab === "all" || activeTab === "editor-split") ? (
                 <button
-                  type="button"
-                  onClick={() => setShowPreviewModal(true)}
+                  type="submit"
+                  disabled={mutation.isPending || isCategoryUnavailable}
                   className={SECONDARY_BUTTON_CLASS}
                 >
-                  <Icon icon={eyeLinear} width="16" aria-hidden="true" />
-                  미리보기
+                  <Icon icon={disketteLinear} width="16" aria-hidden="true" />
+                  {mutation.isPending && pendingIntent === "save"
+                    ? "저장 중"
+                    : "저장"}
                 </button>
-              ) : null}
-            </div>
+                {!isDesktopPreview &&
+                (activeTab === "all" || activeTab === "editor-split") ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowPreviewModal(true)}
+                    className={SECONDARY_BUTTON_CLASS}
+                  >
+                    <Icon icon={eyeLinear} width="16" aria-hidden="true" />
+                    미리보기
+                  </button>
+                ) : null}
+              </div>
 
-            <div className="ml-auto flex flex-wrap items-center gap-3">
-              {isDirty ? (
-                <span className="whitespace-nowrap text-xs text-text-4">
-                  자동 저장 전
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-text-4">
-                  <Icon
-                    icon={checkCircleLinear}
-                    width="14"
-                    className="text-positive-1"
-                    aria-hidden="true"
-                  />
-                  자동 저장됨
-                </span>
-              )}
-              <button
-                type="button"
-                disabled={mutation.isPending || isCategoryUnavailable}
-                onClick={() => setShowPublishConfirm(true)}
-                className={PRIMARY_BUTTON_CLASS}
-              >
-                {mutation.isPending && pendingIntent !== null ? (
-                  <Spinner size="sm" />
+              <div className="ml-auto flex flex-wrap items-center gap-3">
+                {isDirty ? (
+                  <span className="whitespace-nowrap text-xs text-text-4">
+                    저장 전
+                  </span>
                 ) : (
-                  <Icon icon={uploadLinear} width="16" aria-hidden="true" />
+                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-text-4">
+                    <Icon
+                      icon={checkCircleLinear}
+                      width="14"
+                      className="text-positive-1"
+                      aria-hidden="true"
+                    />
+                    저장된 내용
+                  </span>
                 )}
-                {values.status === "published" ? "다시 발행" : "발행"}
-              </button>
+                <button
+                  type="button"
+                  disabled={mutation.isPending || isCategoryUnavailable}
+                  onClick={() => setShowPublishConfirm(true)}
+                  className={PRIMARY_BUTTON_CLASS}
+                >
+                  {mutation.isPending && pendingIntent !== null ? (
+                    <Spinner size="sm" />
+                  ) : (
+                    <Icon icon={uploadLinear} width="16" aria-hidden="true" />
+                  )}
+                  {values.status === "published" ? "다시 발행" : "발행"}
+                </button>
+              </div>
             </div>
           </div>
-        </div>
+        </fieldset>
       </form>
 
       <PublishConfirmModal
@@ -1291,6 +1559,7 @@ export function PostForm({
         isOpen={showThumbnailPicker}
         onClose={() => setShowThumbnailPicker(false)}
         priorityUrls={currentPostAssetUrls}
+        sessionAssets={currentPostAssets}
         onSelect={(url) => {
           handleFieldChange("thumbnailUrl", toCanonicalAssetUrl(url));
           setShowThumbnailPicker(false);
