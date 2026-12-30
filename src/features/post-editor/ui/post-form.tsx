@@ -358,7 +358,8 @@ function PostFormSession({
     postMetadata(nextInitialValues),
   );
   const metadataRef = useRef(metadata);
-  const [metadataDirty, setMetadataDirty] = useState(false);
+  const metadataSignature = useMemo(() => JSON.stringify(metadata), [metadata]);
+  const cleanMetadataSignature = useRef(metadataSignature);
   const [activeTab, setActiveTab] = useState<EditorTab>("all");
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [pendingIntent, setPendingIntent] = useState<SubmitIntent | null>(null);
@@ -408,7 +409,9 @@ function PostFormSession({
     contentMd: previewContent,
     thumbnailUrl: thumbnail.url,
   };
-  const isDirty = metadataDirty || session.isDirty(editorState);
+  const isDirty =
+    metadataSignature !== cleanMetadataSignature.current ||
+    session.isDirty(editorState);
   const mountedRef = useRef(true);
   const [invalidReferences, setInvalidReferences] = useState<
     InvalidAssetReference[]
@@ -437,6 +440,7 @@ function PostFormSession({
     hydrationSignature.current = nextInitialSignature;
     initialStatusRef.current = nextInitialValues.status;
     metadataRef.current = postMetadata(nextInitialValues);
+    cleanMetadataSignature.current = JSON.stringify(metadataRef.current);
     setMetadata(metadataRef.current);
     session.reset(nextInitialValues);
   }, [
@@ -516,8 +520,8 @@ function PostFormSession({
       }
       const persistedValues = mapPostToFormValues(post);
       metadataRef.current = postMetadata(persistedValues);
+      cleanMetadataSignature.current = JSON.stringify(metadataRef.current);
       setMetadata(metadataRef.current);
-      setMetadataDirty(false);
       session.acceptSaved(persistedValues);
       setInvalidReferences([]);
       initialStatusRef.current = persistedValues.status;
@@ -669,7 +673,6 @@ function PostFormSession({
     const next = { ...metadataRef.current, [key]: value };
     metadataRef.current = next;
     setMetadata(next);
-    setMetadataDirty(true);
   }
 
   function addUpload(file: File, kind: "body" | "thumbnail" = "body") {

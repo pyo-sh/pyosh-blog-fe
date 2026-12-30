@@ -399,7 +399,11 @@ test("canonical aliases remove and recover shared reference images while preserv
         `![inline](/uploads/recovered-alias-0.png) ![photo](/uploads/recovered-alias-0.png "shared title") [download][asset]\n\n${definition}`,
       );
     expect(api.calls).toHaveLength(2);
-    await page.getByRole("button", { name: "첨부 제거", exact: true }).click();
+    await page
+      .locator("[data-attachment-id]")
+      .filter({ hasText: "recovered-alias-0" })
+      .getByRole("button", { name: "첨부 제거", exact: true })
+      .click();
     await expect.poll(() => source(page)).toBe(removed);
     await page.getByRole("button", { name: "저장", exact: true }).click();
     await expect.poll(() => api.posts.length).toBe(1);

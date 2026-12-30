@@ -36,6 +36,10 @@ test("a completed thumbnail is consumed once and cannot overwrite refreshed prop
     await expect(page.getByTestId("saved-thumbnail")).toHaveText(
       /\/uploads\/thumbnail-A-0\.png$/,
     );
+    const title = page.getByRole("textbox", { name: "제목", exact: true });
+    const savedTitle = await title.inputValue();
+    await title.fill("changed title");
+    await title.fill(savedTitle);
     await page
       .getByRole("button", { name: "서버 썸네일 B 반영", exact: true })
       .click();

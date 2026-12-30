@@ -254,6 +254,7 @@ export const attachmentRanges = StateField.define<readonly AttachmentRange[]>({
                   range: {
                     ...range,
                     paused: range.paused || completion === range.key,
+                    blocked: completion === range.key ? false : range.blocked,
                   },
                   completed: completion === range.key,
                   start: invertPosition(range.from, transaction.changes),

@@ -8,6 +8,7 @@ import {
   addAttachmentRanges,
   attachmentHistory,
   attachmentRanges,
+  blockRange,
   completeRange,
   legacyAttachmentComments,
   removeRanges,
@@ -635,4 +636,30 @@ test("redoing a completion puts pending later slots after the restored image", (
     editor.state.doc.toString(),
     first + "\n![second](/uploads/second.png)",
   );
+});
+
+test("undoing a completion after correcting placement restores an actionable range", () => {
+  const original = "```md\nexample\n";
+  const editor = controlledEditor(original);
+  editor.dispatch(
+    editor.state.update(addAttachmentRanges([testRange(1, original.length)])),
+  );
+  editor.dispatch(
+    editor.state.update({
+      effects: blockRange.of(1),
+    }),
+  );
+  editor.dispatch(editor.state.update({ changes: { from: 0, to: 6 } }));
+  const [range] = editor.state.field(attachmentRanges);
+  assert.equal(range.blocked, true);
+  editor.dispatch(
+    editor.state.update({
+      changes: { from: range.from, insert: "![fixed](/uploads/fixed.png)" },
+      effects: completeRange.of(range.key),
+      annotations: attachmentHistory,
+    }),
+  );
+  assert.equal(undo(editor), true);
+  assert.equal(editor.state.field(attachmentRanges)[0].paused, true);
+  assert.equal(editor.state.field(attachmentRanges)[0].blocked, false);
 });
