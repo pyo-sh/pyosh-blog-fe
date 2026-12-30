@@ -902,7 +902,8 @@ function PostFormSession({
 
       return;
     }
-    if (/^pending-upload:/i.test(latest.thumbnailUrl.trim())) {
+    const thumbnailUrl = thumbnail?.uploadedUrl ?? latest.thumbnailUrl;
+    if (/^pending-upload:/i.test(thumbnailUrl.trim())) {
       rejectSubmission(
         "썸네일에 미완료 첨부 주소가 남아 있습니다. 정보 탭에서 파일을 다시 선택하거나 URL을 교체·삭제한 뒤 저장하세요.",
       );
@@ -923,6 +924,7 @@ function PostFormSession({
               : values.status;
     const nextValues: PostFormValues = {
       ...latest,
+      thumbnailUrl,
       status: nextStatus,
     };
 

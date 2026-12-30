@@ -1224,3 +1224,21 @@ test("a fresh-file recovery preserves the selected alt owned by the replaced pla
     "![selected description](/uploads/replacement.png)",
   );
 });
+
+test("recovery replaces the outer image destination while preserving nested alt source and title", () => {
+  const source =
+    '![outer ![inner](/uploads/inner.png)](</uploads/expired.png> "title")';
+  let state = ownedState(source);
+  const targets = imageUploadTargets(source, "/uploads/expired.png");
+  assert.equal(targets.length, 1);
+  state = state.update(
+    replaceWithUploads(state, targets, [{ id: "fixed" }]),
+  ).state;
+  assert.equal(
+    replaceDestinations(
+      state.doc.toString(),
+      completedUploadChanges(state, uploaded("fixed")),
+    ),
+    source.replace("/uploads/expired.png", "/uploads/fixed.png"),
+  );
+});

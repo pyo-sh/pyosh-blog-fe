@@ -43,6 +43,7 @@ interface ImageUsage {
   url: string;
   referenceId?: string;
   altTo: number;
+  destination?: ImageDestination;
   titleSource: string;
 }
 interface ImageSourceAnalysis {
@@ -190,6 +191,20 @@ export function analyzeImageSource(source: string): ImageSourceAnalysis {
   const cursor = tree.cursor();
   do {
     if (cursor.name !== "Image" && cursor.name !== "LinkReference") continue;
+    const semantic = ranges.get(cursor.from);
+    const token = cursor.node.getChild("URL");
+    const angle = token && source[token.from] === "<" ? 1 : 0;
+    const destination: ImageDestination | undefined =
+      semantic && token
+        ? {
+            from: token.from + angle,
+            to: token.to - angle,
+            url: semantic.url,
+            definitionId:
+              semantic.type === "definition" ? semantic.identifier : undefined,
+          }
+        : undefined;
+    if (destination) analysis.destinations.push(destination);
     if (cursor.name === "Image") {
       const image = imageNodes.get(cursor.from);
       const definition =
@@ -219,21 +234,11 @@ export function analyzeImageSource(source: string): ImageSourceAnalysis {
           referenceId:
             image.type === "imageReference" ? image.identifier : undefined,
           altTo: closeAlt.to,
+          destination,
           titleSource,
         });
       }
     }
-    const semantic = ranges.get(cursor.from);
-    const token = cursor.node.getChild("URL");
-    if (!semantic || !token) continue;
-    const angle = source[token.from] === "<";
-    analysis.destinations.push({
-      from: token.from + (angle ? 1 : 0),
-      to: token.to - (angle ? 1 : 0),
-      url: semantic.url,
-      definitionId:
-        semantic.type === "definition" ? semantic.identifier : undefined,
-    });
   } while (cursor.next());
   analysis.destinations.sort((a, b) => a.from - b.from);
 
@@ -357,12 +362,7 @@ export function imageUploadTargets(source: string, expected: string) {
       (usage) => imageReferenceKey(usage.url) === imageReferenceKey(expected),
     )
     .map((usage) => {
-      const destination = !usage.referenceId
-        ? analysis.destinations.find(
-            (destination) =>
-              destination.from >= usage.from && destination.to <= usage.to,
-          )
-        : undefined;
+      const { destination } = usage;
 
       return {
         from: usage.from,
