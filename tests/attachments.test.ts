@@ -1197,3 +1197,30 @@ test("local image placeholders retain the trimmed selection for only the first f
   );
   assert.equal(state.doc.toString(), selected);
 });
+
+test("a fresh-file recovery preserves the selected alt owned by the replaced placeholder", () => {
+  let state = ownedState();
+  state = state.update(
+    replaceWithUploads(
+      state,
+      [{ from: 0, to: 0 }],
+      [{ id: "failed", altOverride: "selected description" }],
+    ),
+  ).state;
+  state = state.update(
+    replaceWithUploads(state, state.field(uploadRanges), [
+      { id: "replacement" },
+    ]),
+  ).state;
+  assert.equal(
+    state.field(uploadRanges)[0].altOverride,
+    "selected description",
+  );
+  assert.equal(
+    replaceDestinations(
+      state.doc.toString(),
+      completedUploadChanges(state, uploaded("replacement")),
+    ),
+    "![selected description](/uploads/replacement.png)",
+  );
+});

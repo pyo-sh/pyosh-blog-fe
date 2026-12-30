@@ -260,6 +260,7 @@ export function replaceWithUploads(
     to: number;
     imagePrefix?: string;
     imageSuffix?: string;
+    altOverride?: string;
   }>,
   images: ReadonlyArray<Pick<PendingImage, "id"> & { altOverride?: string }>,
 ) {
@@ -270,7 +271,7 @@ export function replaceWithUploads(
     let from = changes.mapPos(target.from, -1);
     for (const image of images) {
       ranges.push({
-        altOverride: image.altOverride,
+        altOverride: image.altOverride ?? target.altOverride,
         imagePrefix: target.imagePrefix,
         imageSuffix: target.imageSuffix,
         id: image.id,
