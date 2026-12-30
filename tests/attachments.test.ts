@@ -634,6 +634,7 @@ import { markdownLanguage } from "@codemirror/lang-markdown";
 import { history, undo, redo, isolateHistory } from "@codemirror/commands";
 import {
   uploadRanges,
+  insertUploadPlaceholders,
   uploadCompletion,
   resumeUploadCompletion,
   uploadComment,
@@ -1131,4 +1132,68 @@ test("mixed-case pending URI schemes preserve opaque IDs and use the same compar
   );
   assert(result.includes('![ref](/uploads/mixed.png "title") [download][B]'));
   assert.deepEqual(getPendingImageIds(result), ["AbC"]);
+});
+
+test("local image placeholders retain the trimmed selection for only the first file through completion and history", () => {
+  const selected = "  Descriptive [text]  ";
+  let state = EditorState.create({
+    doc: selected,
+    selection: { anchor: 0, head: selected.length },
+    extensions: [uploadRanges, history()],
+  });
+  const view = {
+    get state() {
+      return state;
+    },
+    dispatch(spec: Parameters<EditorState["update"]>[0]) {
+      state = state.update(spec).state;
+    },
+    focus() {},
+  } as unknown as import("@codemirror/view").EditorView;
+  insertUploadPlaceholders(view, [{ id: "selected" }, { id: "filename" }]);
+  assert.equal(state.field(uploadRanges)[0].altOverride, "Descriptive [text]");
+  assert.equal(state.field(uploadRanges)[1].altOverride, undefined);
+  const images = new Map([...uploaded("selected"), ...uploaded("filename")]);
+  state = state.update({
+    changes: completedUploadChanges(state, images),
+    annotations: [isolateHistory.of("full"), uploadCompletion.of(true)],
+  }).state;
+  const completed =
+    "![Descriptive \\[text\\]](/uploads/selected.png)\n![a \\[b\\]](/uploads/filename.png)";
+  assert.equal(state.doc.toString(), completed);
+  assert(
+    undo({
+      state,
+      dispatch: (tr) => {
+        state = tr.state;
+      },
+    }),
+  );
+  assert.equal(state.field(uploadRanges)[0].altOverride, "Descriptive [text]");
+  assert(
+    redo({
+      state,
+      dispatch: (tr) => {
+        state = tr.state;
+      },
+    }),
+  );
+  assert.equal(state.doc.toString(), completed);
+  assert(
+    undo({
+      state,
+      dispatch: (tr) => {
+        state = tr.state;
+      },
+    }),
+  );
+  assert(
+    undo({
+      state,
+      dispatch: (tr) => {
+        state = tr.state;
+      },
+    }),
+  );
+  assert.equal(state.doc.toString(), selected);
 });

@@ -819,3 +819,32 @@ test("mixed-case legacy schemes block every submission and support inline remova
     await close(api);
   }
 });
+
+test("selecting descriptive text before attaching multiple local files preserves the first alt through undo and redo", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi({ delayMs: 500 });
+  await start(api);
+  try {
+    await openEditor(page, context);
+    await editor(page).click();
+    await page.keyboard.insertText("  Descriptive [text]  ");
+    await editor(page).press("ControlOrMeta+a");
+    await attach(page, "selected-alt", 2);
+    await expect.poll(() => source(page)).not.toContain("<!-- pyosh-upload:");
+    const first = "![Descriptive \\[text\\]](/uploads/selected-alt-0.png)";
+    const second = "![selected-alt-1](/uploads/selected-alt-1.png)";
+    await expect.poll(() => source(page)).toBe(first + "\n" + second);
+    await editor(page).press("ControlOrMeta+z");
+    await expect.poll(() => source(page)).toContain("<!-- pyosh-upload:");
+    await editor(page).press("ControlOrMeta+Shift+z");
+    await expect.poll(() => source(page)).toBe(first + "\n" + second);
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect.poll(() => api.posts.length).toBe(1);
+    expect(api.posts[0].contentMd).toBe(first + "\n" + second);
+    expect(api.calls).toHaveLength(2);
+  } finally {
+    await close(api);
+  }
+});

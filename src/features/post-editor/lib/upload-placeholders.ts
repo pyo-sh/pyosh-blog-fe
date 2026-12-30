@@ -11,6 +11,7 @@ import type { PendingImage } from "./image-handler";
 import type { EditorView } from "@codemirror/view";
 
 export interface UploadRange {
+  altOverride?: string;
   paused?: boolean;
   imagePrefix?: string;
   imageSuffix?: string;
@@ -233,7 +234,7 @@ export function completedUploadChanges(
         !isCommentContext(tree, range.from)
       )
         return [];
-      const alt = image.alt
+      const alt = (range.altOverride ?? image.alt)
         .replace(/[\\\[\]]/g, "\\$&")
         .replace(/[\r\n]/g, " ");
 
@@ -260,7 +261,7 @@ export function replaceWithUploads(
     imagePrefix?: string;
     imageSuffix?: string;
   }>,
-  images: ReadonlyArray<Pick<PendingImage, "id">>,
+  images: ReadonlyArray<Pick<PendingImage, "id"> & { altOverride?: string }>,
 ) {
   const insert = images.map((image) => uploadComment(image.id)).join("\n");
   const changes = state.changes(targets.map((range) => ({ ...range, insert })));
@@ -269,6 +270,7 @@ export function replaceWithUploads(
     let from = changes.mapPos(target.from, -1);
     for (const image of images) {
       ranges.push({
+        altOverride: image.altOverride,
         imagePrefix: target.imagePrefix,
         imageSuffix: target.imageSuffix,
         id: image.id,
@@ -292,7 +294,12 @@ export function insertUploadPlaceholders(
 ) {
   if (!images.length) return;
   const { from, to } = view.state.selection.main;
-  const spec = replaceWithUploads(view.state, [{ from, to }], images);
+  const selected = view.state.sliceDoc(from, to).trim();
+  const attachments = images.map((image, index) => ({
+    ...image,
+    ...(index === 0 && selected ? { altOverride: selected } : {}),
+  }));
+  const spec = replaceWithUploads(view.state, [{ from, to }], attachments);
   view.dispatch({ ...spec, selection: { anchor: spec.changes.mapPos(to, 1) } });
   view.focus();
 }
