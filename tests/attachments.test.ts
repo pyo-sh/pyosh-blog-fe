@@ -12,6 +12,7 @@ import {
 } from "../src/features/post-editor/lib/image-handler";
 import {
   imageDestinations,
+  removeImageReferences,
   replaceDestinations,
 } from "../src/features/post-editor/lib/image-destinations";
 import type { TemporaryAsset } from "../src/entities/asset/model";
@@ -1099,4 +1100,35 @@ test("progress-only snapshots never parse a document and source analysis is reus
   } finally {
     parser.parse = original;
   }
+});
+
+test("mixed-case pending URI schemes preserve opaque IDs and use the same comparison for removal and reselection", () => {
+  const source =
+    '![inline](PENDING-UPLOAD:AbC) ![ref][B] [download][B] `![literal](PeNdInG-UpLoAd:Code)`\n\n[B]: PeNdInG-UpLoAd:Def "title"';
+  assert.deepEqual(getPendingImageIds(source), ["AbC", "Def"]);
+  assert.equal(imageUploadTargets(source, "pending-upload:AbC").length, 1);
+  assert.equal(imageUploadTargets(source, "pending-upload:abc").length, 0);
+  const changes = removeImageReferences(source, [
+    "pending-upload:AbC",
+    "pending-upload:Def",
+  ]);
+  const removed = replaceDestinations(source, changes);
+  assert.deepEqual(getPendingImageIds(removed), []);
+  assert(removed.includes("[download][B]"));
+  assert(removed.includes('[B]: PeNdInG-UpLoAd:Def "title"'));
+  assert(removed.includes("`![literal](PeNdInG-UpLoAd:Code)`"));
+  let state = ownedState(source);
+  state = state.update(
+    replaceWithUploads(
+      state,
+      imageUploadTargets(source, "pending-upload:Def"),
+      [{ id: "mixed" }],
+    ),
+  ).state;
+  const result = replaceDestinations(
+    state.doc.toString(),
+    completedUploadChanges(state, uploaded("mixed")),
+  );
+  assert(result.includes('![ref](/uploads/mixed.png "title") [download][B]'));
+  assert.deepEqual(getPendingImageIds(result), ["AbC"]);
 });

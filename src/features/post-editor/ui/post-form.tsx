@@ -172,7 +172,7 @@ function extractMarkdownImageUrls(contentMd: string): string[] {
     ...new Set(
       imageDestinations(contentMd)
         .map(({ url }) => toCanonicalAssetUrl(url))
-        .filter((url) => url && !url.startsWith("pending-upload:")),
+        .filter((url) => url && !/^pending-upload:/i.test(url)),
     ),
   ];
 }
@@ -782,15 +782,20 @@ function PostFormSession({
     // Removal is explicit, including a marker temporarily inside incomplete syntax.
     const record = queue.getSnapshot().get(id);
     const image = record?.kind === "body" ? record : undefined;
-    const changes = [
-      ...removeImageReferences(source, [
-        `pending-upload:${id}`,
-        ...(image?.uploadedUrl ? [image.uploadedUrl] : []),
-      ]),
+    const markerChanges = [
+      ...removeImageReferences(source, [`pending-upload:${id}`]),
       ...pendingUploadRanges(source, state.field(uploadRanges))
         .filter((range) => range.id === id)
         .map(({ from, to }) => ({ from, to, insert: "" })),
     ].sort((a, b) => a.from - b.from);
+    // A recovery row represents unresolved markers. Removing a copied marker
+    // must not remove the completed image that happens to share its upload ID.
+    const changes = markerChanges.length
+      ? markerChanges
+      : removeImageReferences(
+          source,
+          image?.uploadedUrl ? [image.uploadedUrl] : [],
+        );
     applyAttachmentEdit({ changes, annotations: isolateHistory.of("full") });
     if (image) queue.remove(id);
   }

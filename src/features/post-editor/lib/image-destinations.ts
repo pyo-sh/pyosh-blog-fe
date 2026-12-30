@@ -12,6 +12,19 @@ import type {
 } from "mdast";
 import { toCanonicalAssetUrl } from "@shared/lib/asset-url";
 
+/** URI scheme matching is case-insensitive; attachment IDs remain opaque strings. */
+export function getPendingImageId(url: string): string | undefined {
+  return /^pending-upload:/i.test(url)
+    ? url.slice("pending-upload:".length)
+    : undefined;
+}
+function imageReferenceKey(url: string) {
+  const canonical = toCanonicalAssetUrl(url);
+  const id = getPendingImageId(canonical);
+
+  return id === undefined ? canonical : `pending-upload:${id}`;
+}
+
 const parser = unified().use(remarkParse).use(remarkGfm);
 export interface ImageDestination {
   from: number;
@@ -101,10 +114,10 @@ export function analyzeImageSource(source: string): ImageSourceAnalysis {
   };
   sourceCache.unshift(analysis);
   if (sourceCache.length > 2) sourceCache.pop();
-  if (!source.includes("![") && !source.includes("pending-upload:"))
+  if (!source.includes("![") && !/pending-upload:/i.test(source))
     return analysis;
   const tree = markdownLanguage.parser.parse(source);
-  if (source.includes("pending-upload:")) {
+  if (/pending-upload:/i.test(source)) {
     for (const match of source.matchAll(/pending-upload:([a-f0-9-]+)/gi)) {
       const from = match.index!;
       let node = tree.resolveInner(from, 1);
@@ -237,7 +250,7 @@ export function incompleteOwnedImageIds(
   ids: Iterable<string>,
 ): string[] {
   const owned = new Set(ids);
-  if (!owned.size || !source.includes("pending-upload:")) return [];
+  if (!owned.size || !/pending-upload:/i.test(source)) return [];
 
   return [
     ...new Set(
@@ -285,12 +298,12 @@ export function imageReplacementChanges(
 
 /** Remove actual image usages, leaving reference definitions and ordinary links intact. */
 export function removeImageReferences(source: string, urls: Iterable<string>) {
-  const targets = new Set([...urls].map(toCanonicalAssetUrl));
+  const targets = new Set([...urls].map(imageReferenceKey));
   const analysis = analyzeImageSource(source);
 
   return [
     ...analysis.usages
-      .filter(({ url }) => targets.has(toCanonicalAssetUrl(url)))
+      .filter(({ url }) => targets.has(imageReferenceKey(url)))
       .map(({ from, to }) => ({ from, to, insert: "" })),
     ...analysis.incomplete
       .filter(({ id }) => targets.has(`pending-upload:${id}`))
@@ -303,10 +316,10 @@ export function replaceImageReference(
   expected: string,
   insert: string,
 ) {
-  const target = toCanonicalAssetUrl(expected);
+  const target = imageReferenceKey(expected);
 
   return imageReplacementChanges(source, (url) =>
-    toCanonicalAssetUrl(url) === target ? insert : undefined,
+    imageReferenceKey(url) === target ? insert : undefined,
   );
 }
 
@@ -341,8 +354,7 @@ export function imageUploadTargets(source: string, expected: string) {
 
   return analysis.usages
     .filter(
-      (usage) =>
-        toCanonicalAssetUrl(usage.url) === toCanonicalAssetUrl(expected),
+      (usage) => imageReferenceKey(usage.url) === imageReferenceKey(expected),
     )
     .map((usage) => {
       const destination = !usage.referenceId

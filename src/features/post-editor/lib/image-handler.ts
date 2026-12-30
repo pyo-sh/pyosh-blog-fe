@@ -1,5 +1,6 @@
 import {
   imageDestinations,
+  getPendingImageId,
   imageReplacementChanges,
   replaceDestinations,
   incompleteOwnedImageIds,
@@ -44,15 +45,15 @@ export interface PendingImage {
 export function getPendingImageIds(source: string): string[] {
   if (!mightContainMarker(source)) return [];
 
-  return imageDestinations(source).flatMap(({ url }) =>
-    url.startsWith(PENDING_IMAGE_PREFIX)
-      ? [url.slice(PENDING_IMAGE_PREFIX.length)]
-      : [],
-  );
+  return imageDestinations(source).flatMap(({ url }) => {
+    const id = getPendingImageId(url);
+
+    return id === undefined ? [] : [id];
+  });
 }
 function mightContainMarker(source: string): boolean {
   // Entity/backslash spellings may decode to the marker scheme.
-  return source.includes(PENDING_IMAGE_PREFIX) || /[&\\]/.test(source);
+  return /pending-upload:/i.test(source) || /[&\\]/.test(source);
 }
 export function validatePendingImageFile(file: File): string | null {
   if (!ACCEPTED_PENDING_IMAGE_TYPES.has(file.type))
@@ -73,9 +74,9 @@ export function resolvedImageChanges(
     return [];
 
   return imageReplacementChanges(source, (url) => {
-    if (!url.startsWith(PENDING_IMAGE_PREFIX)) return undefined;
+    const id = getPendingImageId(url);
 
-    return images.get(url.slice(PENDING_IMAGE_PREFIX.length))?.uploadedUrl;
+    return id === undefined ? undefined : images.get(id)?.uploadedUrl;
   });
 }
 export function resolvePreviewContent(
@@ -87,8 +88,9 @@ export function resolvePreviewContent(
   return replaceDestinations(
     source,
     imageReplacementChanges(source, (url) => {
-      if (!url.startsWith(PENDING_IMAGE_PREFIX)) return undefined;
-      const image = images.get(url.slice(PENDING_IMAGE_PREFIX.length));
+      const id = getPendingImageId(url);
+      if (id === undefined) return undefined;
+      const image = images.get(id);
 
       return image?.uploadedUrl || image?.blobUrl || undefined;
     }),
@@ -243,7 +245,12 @@ export class AttachmentQueue {
         image.kind === "body"
           ? ownedBodyIds !== undefined
             ? !ownedBodyIds.includes(id)
-            : !source.includes(PENDING_IMAGE_PREFIX + id) && !activeIds.has(id)
+            : !Array.from(source.matchAll(/pending-upload:/gi)).some((match) =>
+                source.startsWith(
+                  id,
+                  match.index! + PENDING_IMAGE_PREFIX.length,
+                ),
+              ) && !activeIds.has(id)
           : id !== thumbnailId
       )
         this.remove(id);

@@ -618,7 +618,14 @@ test("a copied live comment gets no ownership and completion only changes the or
     await page.getByRole("button", { name: "저장", exact: true }).click();
     expect(api.saveAttempts).toBe(0);
     await page.getByRole("button", { name: "첨부 제거", exact: true }).click();
-    await expect.poll(() => source(page)).toBe("\n\n");
+    await expect
+      .poll(() => source(page))
+      .toBe("![copy-owner-0](/uploads/copy-owner-0.png)\n\n");
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect.poll(() => api.posts.length).toBe(1);
+    expect(api.posts[0].contentMd).toBe(
+      "![copy-owner-0](/uploads/copy-owner-0.png)\n\n",
+    );
     expect(api.calls).toHaveLength(1);
   } finally {
     await close(api);
@@ -744,6 +751,65 @@ test("expired linked images recover without removing the enclosing link", async 
       "/uploads/expired-linked.png",
       "/uploads/linked-recovery-0.png",
     );
+    await expect.poll(() => source(page)).toBe(repaired);
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect.poll(() => api.posts.length).toBe(1);
+    expect(api.posts[0].contentMd).toBe(repaired);
+    expect(api.calls).toHaveLength(1);
+  } finally {
+    await close(api);
+  }
+});
+
+test("mixed-case legacy schemes block every submission and support inline removal and reference reselection", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi({ delayMs: 300 });
+  await start(api);
+  try {
+    await openEditor(page, context);
+    const definition = '[pending]: PeNdInG-UpLoAd:Def "title"';
+    await editor(page).click();
+    await page.keyboard.insertText(
+      "![inline](PENDING-UPLOAD:AbC) ![ref][pending] [download][pending]\n\n" +
+        definition,
+    );
+    for (const name of ["저장", "보관"]) {
+      await page.getByRole("button", { name, exact: true }).click();
+      await expect(
+        page.getByText("첨부가 완료되지 않았습니다.", { exact: false }),
+      ).toBeVisible();
+    }
+    await page
+      .locator("form")
+      .getByRole("button", { name: "발행", exact: true })
+      .last()
+      .click();
+    await page
+      .getByRole("dialog", { name: "게시글 발행 확인" })
+      .getByRole("button", { name: "발행", exact: true })
+      .click();
+    await expect(
+      page.getByRole("dialog", { name: "게시글 발행 확인" }),
+    ).not.toBeVisible();
+    expect(api.saveAttempts).toBe(0);
+    await page
+      .locator('[data-attachment-id="AbC"]')
+      .getByRole("button", { name: "첨부 제거", exact: true })
+      .click();
+    await expect.poll(() => source(page)).not.toContain("![inline]");
+    await page
+      .locator('[data-attachment-id="Def"]')
+      .getByRole("button", { name: "파일 다시 선택", exact: true })
+      .click();
+    await page
+      .locator('input[type="file"]')
+      .first()
+      .setInputFiles(files("mixed-body", 1));
+    const repaired =
+      ' ![ref](/uploads/mixed-body-0.png "title") [download][pending]\n\n' +
+      definition;
     await expect.poll(() => source(page)).toBe(repaired);
     await page.getByRole("button", { name: "저장", exact: true }).click();
     await expect.poll(() => api.posts.length).toBe(1);
