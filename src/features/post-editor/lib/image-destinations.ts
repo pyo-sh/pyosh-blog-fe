@@ -119,8 +119,15 @@ export function analyzeImageSource(source: string): ImageSourceAnalysis {
     return analysis;
   const tree = markdownLanguage.parser.parse(source);
   if (/pending-upload:/i.test(source)) {
-    for (const match of source.matchAll(/pending-upload:([a-f0-9-]+)/gi)) {
+    // Only recover incomplete UUID-style tokens at a destination boundary.
+    // A hexadecimal prefix alone does not identify an opaque legacy ID.
+    for (const match of source.matchAll(
+      /pending-upload:([a-f0-9-]+)(?=$|[\s)>])/gi,
+    )) {
       const from = match.index!;
+      const next = source[from + match[0].length];
+      const boundary = source[from - 1] === "<" ? /[>\r\n]/ : /[ \t\r\n)]/;
+      if (next && !boundary.test(next)) continue;
       let node = tree.resolveInner(from, 1);
       let excluded = false;
       for (; node.parent; node = node.parent) {

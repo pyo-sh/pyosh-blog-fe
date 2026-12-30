@@ -9,6 +9,11 @@ import {
   category,
 } from "./asset-test-helpers";
 
+test.afterEach(async ({ context }) => {
+  // Let in-flight proxy responses finish before Playwright disposes the context.
+  await context.unrouteAll({ behavior: "wait" });
+});
+
 async function openEditor(page: Page, context: BrowserContext) {
   await configureProxy(context);
   await context.addCookies([{ name: "sessionId", value: "test", url: appUrl }]);
@@ -844,6 +849,29 @@ test("selecting descriptive text before attaching multiple local files preserves
     await expect.poll(() => api.posts.length).toBe(1);
     expect(api.posts[0].contentMd).toBe(first + "\n" + second);
     expect(api.calls).toHaveLength(2);
+  } finally {
+    await close(api);
+  }
+});
+
+test("removing a legacy attachment leaves an unfinished ID with the same prefix intact", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi();
+  await start(api);
+  try {
+    await openEditor(page, context);
+    const unfinished = "![second](pending-upload:abcXYZ";
+    await editor(page).click();
+    await page.keyboard.insertText(
+      "![first](pending-upload:abc)\n\n" + unfinished,
+    );
+    await page
+      .locator('[data-attachment-id="abc"]')
+      .getByRole("button", { name: "첨부 제거", exact: true })
+      .click();
+    await expect.poll(() => source(page)).toBe("\n\n" + unfinished);
   } finally {
     await close(api);
   }

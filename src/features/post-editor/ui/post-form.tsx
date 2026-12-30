@@ -358,6 +358,9 @@ function PostFormSession({
     signature: nextInitialSignature,
   });
   const [values, setValues] = useState<PostFormValues>(nextInitialValues);
+  const [attachmentDisplaySource, setAttachmentDisplaySource] = useState(
+    values.contentMd,
+  );
   const [activeTab, setActiveTab] = useState<EditorTab>("all");
   const [isDirty, setIsDirty] = useState(false);
   const dirtyRef = useRef(isDirty);
@@ -493,12 +496,15 @@ function PostFormSession({
 
   function applyAttachmentEdit(spec: TransactionSpec) {
     const view = editorRef.current;
-    if (view) view.dispatch(spec);
-    else {
+    if (view) {
+      view.dispatch(spec);
+      if (spec.changes) setAttachmentDisplaySource(view.state.doc.toString());
+    } else {
       const state = uploadSession.current.state;
       if (!state) return;
       const next = state.update(spec).state;
       uploadSession.current.state = next;
+      if (spec.changes) setAttachmentDisplaySource(next.doc.toString());
       valuesRef.current = {
         ...valuesRef.current,
         contentMd: next.doc.toString(),
@@ -508,17 +514,15 @@ function PostFormSession({
     }
   }
 
-  function unresolvedAttachments(source: string) {
-    return [
-      ...new Set([
-        ...getPendingImageIds(source),
-        ...pendingUploadRanges(
-          source,
-          attachmentState()?.field(uploadRanges) ?? [],
-        ).map((range) => range.id),
-      ]),
-    ];
-  }
+  // The display scan can wait for a pause in typing. Submit and recovery use
+  // the latest editor state, so a stale display cannot authorize an edit or save.
+  useEffect(() => {
+    const timeout = window.setTimeout(() => {
+      setAttachmentDisplaySource(values.contentMd);
+    }, 180);
+
+    return () => window.clearTimeout(timeout);
+  }, [values.contentMd]);
 
   useEffect(() => {
     const state = attachmentState();
@@ -666,14 +670,28 @@ function PostFormSession({
   const shouldScanAssetUrls = pendingImages.size > 0 || showThumbnailPicker;
   const currentPostAssetUrls = useMemo(
     () =>
-      shouldScanAssetUrls ? extractMarkdownImageUrls(values.contentMd) : [],
-    [values.contentMd, shouldScanAssetUrls],
+      shouldScanAssetUrls
+        ? extractMarkdownImageUrls(attachmentDisplaySource)
+        : [],
+    [attachmentDisplaySource, shouldScanAssetUrls],
   );
-  const pendingIds = unresolvedAttachments(values.contentMd);
+  const unownedPendingIds = useMemo(
+    () => [
+      ...getPendingImageIds(attachmentDisplaySource),
+      ...pendingUploadRanges(attachmentDisplaySource).map(({ id }) => id),
+    ],
+    [attachmentDisplaySource],
+  );
   const currentPostAssetUrlSet = useMemo(
     () => new Set(currentPostAssetUrls),
     [currentPostAssetUrls],
   );
+  const ownedPendingIds = new Set(
+    attachmentState()
+      ?.field(uploadRanges)
+      .map((range) => range.id) ?? [],
+  );
+  const pendingIds = [...new Set([...ownedPendingIds, ...unownedPendingIds])];
   const currentPostAssets = [...pendingImages.values()].flatMap((image) =>
     image.asset &&
     (image.kind === "body"
@@ -682,11 +700,6 @@ function PostFormSession({
       : image.id === thumbnailId)
       ? [{ ...image.asset, createdAt: new Date().toISOString() }]
       : [],
-  );
-  const ownedPendingIds = new Set(
-    attachmentState()
-      ?.field(uploadRanges)
-      .map((range) => range.id) ?? [],
   );
   const pendingImageCount = pendingIds.length;
   const visibleAttachmentIds = [
@@ -775,7 +788,7 @@ function PostFormSession({
     setShowImageGallery(false);
   }
 
-  function removeAttachment(id: string) {
+  function removeAttachment(id: string, unresolved: boolean) {
     const state = attachmentState();
     if (!state) return;
     const source = state.doc.toString();
@@ -790,12 +803,14 @@ function PostFormSession({
     ].sort((a, b) => a.from - b.from);
     // A recovery row represents unresolved markers. Removing a copied marker
     // must not remove the completed image that happens to share its upload ID.
-    const changes = markerChanges.length
-      ? markerChanges
-      : removeImageReferences(
-          source,
-          image?.uploadedUrl ? [image.uploadedUrl] : [],
-        );
+    const changes =
+      unresolved || markerChanges.length
+        ? markerChanges
+        : removeImageReferences(
+            source,
+            image?.uploadedUrl ? [image.uploadedUrl] : [],
+          );
+    if (!changes.length) return;
     applyAttachmentEdit({ changes, annotations: isolateHistory.of("full") });
     if (image) queue.remove(id);
   }
@@ -891,11 +906,17 @@ function PostFormSession({
   function submitWithIntent(intent: SubmitIntent) {
     if (savingRef.current) return;
     const latest = valuesRef.current;
-    const unresolved = unresolvedAttachments(latest.contentMd);
+    const unresolved =
+      getPendingImageIds(latest.contentMd).length ||
+      pendingUploadRanges(
+        latest.contentMd,
+        attachmentState()?.field(uploadRanges),
+      ).length;
     const thumbnail = thumbnailIdRef.current
       ? queue.getSnapshot().get(thumbnailIdRef.current)
       : undefined;
-    if (unresolved.length || (thumbnail && thumbnail.status !== "uploaded")) {
+    if (unresolved || (thumbnail && thumbnail.status !== "uploaded")) {
+      if (unresolved) setAttachmentDisplaySource(latest.contentMd);
       rejectSubmission(
         "첨부가 완료되지 않았습니다. 이미지 전송을 기다리거나 재시도·파일 재선택·제거 후 저장하세요.",
       );
@@ -1163,7 +1184,7 @@ function PostFormSession({
                     onClick={() =>
                       image?.kind === "thumbnail"
                         ? handleFieldChange("thumbnailUrl", "")
-                        : removeAttachment(id)
+                        : removeAttachment(id, pendingIds.includes(id))
                     }
                   >
                     첨부 제거

@@ -234,7 +234,10 @@ export class AttachmentQueue {
     ownedBodyIds?: readonly string[],
   ) {
     if (!this.images.size) return;
-    const activeIds = new Set(getPendingImageIds(source));
+    const activeIds =
+      ownedBodyIds === undefined
+        ? new Set(getPendingImageIds(source))
+        : undefined;
     for (const [id, image] of this.images) {
       if (
         image.status === "uploaded" ||
@@ -250,7 +253,7 @@ export class AttachmentQueue {
                   id,
                   match.index! + PENDING_IMAGE_PREFIX.length,
                 ),
-              ) && !activeIds.has(id)
+              ) && !activeIds?.has(id)
           : id !== thumbnailId
       )
         this.remove(id);

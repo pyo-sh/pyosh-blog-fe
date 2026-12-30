@@ -1242,3 +1242,26 @@ test("recovery replaces the outer image destination while preserving nested alt 
     source.replace("/uploads/expired.png", "/uploads/fixed.png"),
   );
 });
+
+test("incomplete attachment IDs that extend a hexadecimal prefix stay untouched", () => {
+  for (const tail of [
+    "abcXYZ",
+    "abc>XYZ",
+    "abc\u00a0XYZ",
+    "<abc XYZ",
+    "<abc)XYZ",
+  ]) {
+    const destination = tail.startsWith("<")
+      ? `<pending-upload:${tail.slice(1)}`
+      : `pending-upload:${tail}`;
+    const unfinished = `![second](${destination}`;
+    const original = `![first](pending-upload:abc)\n\n${unfinished}`;
+    assert.equal(
+      replaceDestinations(
+        original,
+        removeImageReferences(original, ["pending-upload:abc"]),
+      ),
+      `\n\n${unfinished}`,
+    );
+  }
+});
