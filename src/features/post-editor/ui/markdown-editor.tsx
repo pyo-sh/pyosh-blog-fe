@@ -28,6 +28,7 @@ import {
 import { MarkdownToolbar } from "./markdown-toolbar";
 import { markdownKeymap } from "../lib/markdown-commands";
 import { scrollSyncGeometryListener } from "../lib/scroll-sync";
+import type { PostEditSession } from "../lib/post-edit-session";
 import { cn } from "@shared/lib/style-utils";
 
 const editorTheme = EditorView.theme({
@@ -107,7 +108,8 @@ function getContentAttributes(
 
 interface MarkdownEditorProps {
   value: string;
-  onChange: (value: string) => void;
+  onChange?: (value: string) => void;
+  session?: PostEditSession;
   onBlur?: (value: string) => void;
   onEditorReady?: (view: EditorView | null) => void;
   onImageButtonClick?: () => void;
@@ -132,6 +134,7 @@ interface MarkdownEditorProps {
 export function MarkdownEditor({
   value,
   onChange,
+  session,
   onBlur,
   onEditorReady,
   onImageButtonClick,
@@ -170,7 +173,7 @@ export function MarkdownEditor({
       highlightActiveLine(),
       bracketMatching(),
       closeBrackets(),
-      history(),
+      ...(session ? [] : [history()]),
       indentOnInput(),
       syntaxHighlighting(defaultHighlightStyle),
       markdown({ base: markdownLanguage }),
@@ -185,6 +188,16 @@ export function MarkdownEditor({
       scrollSyncGeometryListener,
       search(),
       editorTheme,
+      EditorView.baseTheme({
+        ".cm-pending-attachment": {
+          display: "inline-block",
+          marginInline: "0.25rem",
+          paddingInline: "0.4rem",
+          borderRadius: "0.3rem",
+          background: "var(--color-background-3)",
+          color: "var(--color-text-2)",
+        },
+      }),
       placeholderCompartmentRef.current.of(
         editorPlaceholder(effectivePlaceholder),
       ),
@@ -195,7 +208,7 @@ export function MarkdownEditor({
             transaction.annotation(externalSyncAnnotation),
           )
         ) {
-          onChangeRef.current(update.state.doc.toString());
+          onChangeRef.current?.(update.state.doc.toString());
         }
       }),
       EditorView.domEventHandlers({
@@ -244,22 +257,23 @@ export function MarkdownEditor({
       ),
     ];
 
-    const state = EditorState.create({
-      doc: initialValueRef.current,
-      extensions,
-    });
-
-    const view = new EditorView({
-      state,
-      parent: containerRef.current,
-    });
+    const view = session
+      ? session.mount(containerRef.current, extensions)
+      : new EditorView({
+          state: EditorState.create({
+            doc: initialValueRef.current,
+            extensions,
+          }),
+          parent: containerRef.current,
+        });
 
     setEditorView(view);
     onEditorReadyRef.current?.(view);
 
     return () => {
       onEditorReadyRef.current?.(null);
-      view.destroy();
+      if (session) session.unmount(view);
+      else view.destroy();
       setEditorView(null);
     };
   }, []);
@@ -286,7 +300,7 @@ export function MarkdownEditor({
 
   // Sync value when changed externally (e.g. form reset, edit-mode hydration)
   useEffect(() => {
-    if (!editorView) return;
+    if (!editorView || session) return;
 
     const current = editorView.state.doc.toString();
     if (current === value) return;
@@ -298,7 +312,7 @@ export function MarkdownEditor({
         Transaction.addToHistory.of(false),
       ],
     });
-  }, [editorView, value]);
+  }, [editorView, session, value]);
 
   return (
     <div className={cn("flex h-full min-h-0 flex-col", className)}>

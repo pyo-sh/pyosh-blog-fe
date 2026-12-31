@@ -294,6 +294,7 @@ function wrapBold({
   state: EditorState;
   dispatch: EditorView["dispatch"];
 }): boolean {
+  if (state.readOnly) return false;
   applyToggleWrap(state, dispatch, "**", "**");
 
   return true;
@@ -306,6 +307,7 @@ function wrapItalic({
   state: EditorState;
   dispatch: EditorView["dispatch"];
 }): boolean {
+  if (state.readOnly) return false;
   applyToggleWrap(state, dispatch, "*", "*");
 
   return true;
@@ -318,6 +320,7 @@ function wrapLink({
   state: EditorState;
   dispatch: EditorView["dispatch"];
 }): boolean {
+  if (state.readOnly) return false;
   applyLinkTemplate(state, dispatch);
 
   return true;

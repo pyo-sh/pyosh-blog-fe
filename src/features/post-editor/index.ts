@@ -5,8 +5,4 @@ export {
   mapPostToFormValues,
   type PostFormValues,
 } from "./lib/post-form-values";
-export {
-  resolvePreviewContent,
-  uploadPendingImages,
-  type PendingImage,
-} from "./lib/image-handler";
+export { resolvePreviewContent, type PendingImage } from "./lib/image-handler";
