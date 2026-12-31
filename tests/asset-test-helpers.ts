@@ -311,9 +311,11 @@ export function mockApi(
       invalidReference = { field: "thumbnailUrl", url };
     },
     holdSave: () => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      heldSave = promise;
-      return resolve;
+      let release!: () => void;
+      heldSave = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return release;
     },
     failSave: () => {
       failNextSave = true;

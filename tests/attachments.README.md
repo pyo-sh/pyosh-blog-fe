@@ -19,3 +19,5 @@ Run `PLAYWRIGHT_CHANNEL=chrome pnpm test:attachments:integration` with these env
 | `TEST_DB_USER`, `TEST_DB_PASSWORD` | MySQL fixture credentials with permission to create and drop the generated database |
 
 The fixture creates a fresh database and temporary uploads directory, runs the server migrations, and seeds a local admin and category. It checks temporary upload and manager visibility, rejected requests without a CSRF header, targeted expiration recovery, atomic promotion on save, public requery and decoded images. Run again with `ASSET_TEST_PROXY_PREFIX=/api` for the proxy path. The configurations share ports 6211 and 6212, so run them sequentially.
+
+Set `TEST_KEEP_ARTIFACTS=1` to retain the temporary upload directory for inspection.

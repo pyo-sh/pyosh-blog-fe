@@ -631,8 +631,9 @@ function PostFormSession({
       invalidReferences.filter((reference) => {
         if (reference.field === "thumbnailUrl") {
           return (
+            thumbnail.uploadId === null &&
             toCanonicalAssetUrl(reference.url) ===
-            toCanonicalAssetUrl(thumbnail.url)
+              toCanonicalAssetUrl(thumbnail.url)
           );
         }
 
@@ -648,6 +649,7 @@ function PostFormSession({
       ranges,
       session,
       thumbnail.url,
+      thumbnail.uploadId,
     ],
   );
   const ownedIds = new Set(ranges.map(({ uploadId }) => uploadId));
@@ -722,7 +724,6 @@ function PostFormSession({
     const image = addUpload(file, "thumbnail");
     if (!image) return;
     session.attachThumbnail(image);
-    clearThumbnailErrors();
   }
 
   function insertPendingFiles(files: FileList | File[]) {
@@ -762,9 +763,10 @@ function PostFormSession({
     const latest = session.getSnapshot();
     if (latest.readOnly) return;
     if (reference.field === "thumbnailUrl") {
+      const { url, uploadId } = latest.field(thumbnailField);
       if (
-        toCanonicalAssetUrl(latest.field(thumbnailField).url.trim()) !==
-        toCanonicalAssetUrl(reference.url)
+        uploadId !== null ||
+        toCanonicalAssetUrl(url.trim()) !== toCanonicalAssetUrl(reference.url)
       )
         return;
       if (file) attachThumbnail(file);
@@ -1057,7 +1059,7 @@ function PostFormSession({
                     type="button"
                     onClick={() =>
                       kind === "thumbnail"
-                        ? handleFieldChange("thumbnailUrl", "")
+                        ? session.discardThumbnailUpload(id)
                         : session.removeAttachment(id, kind === "legacy")
                     }
                   >

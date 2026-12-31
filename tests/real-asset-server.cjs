@@ -20,6 +20,7 @@ for (const key of [
     throw new Error(`${key} is required for real server integration`);
 }
 const database = `pyosh_issue416_${crypto.randomBytes(6).toString("hex")}`;
+const originalCwd = process.cwd();
 const fixtureRoot = fs.mkdtempSync(
   path.join(
     process.env.TEST_ARTIFACT_ROOT || require("node:os").tmpdir(),
@@ -46,37 +47,48 @@ Object.assign(process.env, {
 });
 delete process.env.SESSION_COOKIE_DOMAIN;
 process.chdir(fixtureRoot); // no local .env files can override the isolated database
-serverRequire("ts-node").register({
-  project: path.join(serverRoot, "tsconfig.json"),
-  transpileOnly: true,
-});
-serverRequire("tsconfig-paths").register({
-  baseUrl: serverRoot,
-  paths: { "@src/*": ["src/*"], "@test/*": ["test/*"] },
-});
 let ownerConnection,
   app,
   pool,
   owned = false;
 async function cleanup() {
-  if (app) {
-    app.server.closeAllConnections();
-    await app.close();
-  } else if (pool) await pool.end();
-  if (ownerConnection && owned) {
-    // Inspect the exact disposable target before cleanup. Never interpolate a configured DB name.
-    const [tables] = await ownerConnection.query(
-      `SHOW TABLES FROM \`${database}\``,
-    );
-    console.log(
-      `Cleaning owned integration DB ${database}: ${tables.length} tables`,
-    );
-    await ownerConnection.query(`DROP DATABASE \`${database}\``);
-    owned = false;
+  try {
+    if (app) {
+      app.server.closeAllConnections();
+      await app.close();
+    } else if (pool) await pool.end();
+    if (ownerConnection && owned) {
+      // Inspect the exact disposable target before cleanup. Never interpolate a configured DB name.
+      const [tables] = await ownerConnection.query(
+        `SHOW TABLES FROM \`${database}\``,
+      );
+      console.log(
+        `Cleaning owned integration DB ${database}: ${tables.length} tables`,
+      );
+      await ownerConnection.query(`DROP DATABASE \`${database}\``);
+      owned = false;
+    }
+    if (ownerConnection) await ownerConnection.end();
+  } finally {
+    process.chdir(originalCwd);
+    if (process.env.TEST_KEEP_ARTIFACTS !== "1") {
+      const entries = fs.readdirSync(fixtureRoot);
+      console.log(
+        `Cleaning owned fixture directory ${fixtureRoot} (${entries.length} entries)`,
+      );
+      fs.rmSync(fixtureRoot, { recursive: true });
+    }
   }
-  if (ownerConnection) await ownerConnection.end();
 }
 async function main() {
+  serverRequire("ts-node").register({
+    project: path.join(serverRoot, "tsconfig.json"),
+    transpileOnly: true,
+  });
+  serverRequire("tsconfig-paths").register({
+    baseUrl: serverRoot,
+    paths: { "@src/*": ["src/*"], "@test/*": ["test/*"] },
+  });
   ownerConnection = await serverRequire("mysql2/promise").createConnection({
     host: process.env.DB_HOST,
     port: Number(process.env.DB_PORT),

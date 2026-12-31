@@ -170,16 +170,14 @@ test("only actual comments are legacy recovery targets", () => {
 });
 
 function deferredSession(contentMd = "") {
-  const pending = new Map<
-    string,
-    ReturnType<typeof Promise.withResolvers<TemporaryAsset>>
-  >();
-  const queue = new AttachmentQueue((file) => {
-    const upload = Promise.withResolvers<TemporaryAsset>();
-    pending.set(file.name, upload);
-    // Ignore cancellation here deliberately. The queue must ignore late responses.
-    return upload.promise;
-  });
+  const pending = new Map<string, (asset: TemporaryAsset) => void>();
+  const queue = new AttachmentQueue(
+    (file) =>
+      new Promise<TemporaryAsset>((resolve) => {
+        // Ignore cancellation here deliberately. The queue must ignore late responses.
+        pending.set(file.name, resolve);
+      }),
+  );
   const session = new PostEditSession({ contentMd, thumbnailUrl: "" }, queue);
   session.start();
   const upload = (name: string, kind?: "body" | "thumbnail") =>
@@ -189,7 +187,7 @@ function deferredSession(contentMd = "") {
     await setImmediate();
     const item = pending.get(fileName);
     assert.ok(item);
-    item.resolve({ url: `/uploads/${fileName}` } as TemporaryAsset);
+    item({ url: `/uploads/${fileName}` } as TemporaryAsset);
     await setImmediate();
   }
   return { session, upload, finish };
@@ -679,4 +677,27 @@ test("legacy recovery distinguishes opaque IDs that differ by trailing whitespac
   );
   assert.equal(imageUploadTargets(source, "pending-upload:x ").length, 1);
   assert.equal(imageUploadTargets(source, "pending-upload:x").length, 1);
+});
+
+test("discarding a canceled thumbnail replacement preserves the selected URL", async () => {
+  const { session, upload, finish } = deferredSession();
+  try {
+    session.setThumbnail("/uploads/original.png");
+    const replacement = upload("new-thumbnail", "thumbnail");
+    session.attachThumbnail(replacement);
+    await setImmediate();
+    assert.equal(
+      session.getSnapshot().field(thumbnailField).url,
+      "/uploads/original.png",
+    );
+    assert.deepEqual(session.beginSave(), { status: "pending" });
+    session.discardThumbnailUpload(replacement.id);
+    await finish("new-thumbnail");
+    assert.deepEqual(session.beginSave(), {
+      status: "ready",
+      content: { contentMd: "", thumbnailUrl: "/uploads/original.png" },
+    });
+  } finally {
+    session.stop();
+  }
 });

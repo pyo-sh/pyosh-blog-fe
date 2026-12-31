@@ -919,3 +919,37 @@ test("manually fixing invalid body references removes recovery controls", async 
     await close(api, context);
   }
 });
+
+test("discarding a failed thumbnail replacement keeps the previous thumbnail on save", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi({ failNames: new Set(["failed-thumbnail-0.png"]) });
+  await start(api);
+  try {
+    await openEditor(page, context);
+    await page.getByRole("button", { name: "정보", exact: true }).click();
+    await page.getByRole("button", { name: "URL", exact: true }).click();
+    const url = page.getByRole("textbox", { name: "썸네일 URL" });
+    const original = `${imageBase}/uploads/existing-thumbnail.png`;
+    await url.fill(original);
+    await page
+      .locator('input[type="file"]')
+      .last()
+      .setInputFiles(files("failed-thumbnail", 1));
+    await expect(
+      page.getByText("retry this file", { exact: true }),
+    ).toBeVisible();
+    await expect(url).toHaveValue(original);
+    await page.getByRole("button", { name: "첨부 제거", exact: true }).click();
+    await expect(page.getByAltText("썸네일 미리보기")).toHaveAttribute(
+      "src",
+      original,
+    );
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect.poll(() => api.posts.length).toBe(1);
+    expect(api.posts[0].thumbnailUrl).toBe("/uploads/existing-thumbnail.png");
+  } finally {
+    await close(api, context);
+  }
+});

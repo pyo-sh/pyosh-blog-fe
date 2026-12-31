@@ -167,8 +167,15 @@ export class PostEditSession {
 
   attachThumbnail(image: PendingImage) {
     if (!this.state.readOnly) {
-      this.applyThumbnail({ url: "", uploadId: image.id });
+      const { url } = this.state.field(thumbnailField);
+      this.applyThumbnail({ url, uploadId: image.id });
     }
+  }
+
+  discardThumbnailUpload(id: string) {
+    if (this.state.readOnly) return;
+    const { url, uploadId } = this.state.field(thumbnailField);
+    if (uploadId === id) this.applyThumbnail({ url, uploadId: null });
   }
 
   insert(images: readonly PendingImage[]) {
