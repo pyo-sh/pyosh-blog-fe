@@ -19,10 +19,9 @@ export function getPendingImageId(url: string): string | undefined {
     : undefined;
 }
 function imageReferenceKey(url: string) {
-  const canonical = toCanonicalAssetUrl(url);
-  const id = getPendingImageId(canonical);
+  const id = getPendingImageId(url);
 
-  return id === undefined ? canonical : `pending-upload:${id}`;
+  return id === undefined ? toCanonicalAssetUrl(url) : `pending-upload:${id}`;
 }
 
 const parser = unified().use(remarkParse).use(remarkGfm);

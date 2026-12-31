@@ -886,3 +886,36 @@ test("an upload inside a fenced block can be placed at a valid cursor position w
     await close(api, context);
   }
 });
+
+test("manually fixing invalid body references removes recovery controls", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi();
+  await start(api);
+  try {
+    await openEditor(page, context);
+    await editor(page).click();
+    await page.keyboard.insertText(
+      "![old](/uploads/expired.png) ![another](/uploads/expired.png)",
+    );
+    api.rejectBody("/uploads/expired.png");
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect(
+      page.getByRole("button", { name: "이 이미지 다시 선택" }),
+    ).toBeVisible();
+    await editor(page).press("ControlOrMeta+a");
+    await page.keyboard.insertText("corrected body");
+    await expect(
+      page.getByRole("button", { name: "이 이미지 다시 선택" }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "이 참조 제거" }),
+    ).toHaveCount(0);
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect.poll(() => api.posts.length).toBe(1);
+    expect(api.posts[0].contentMd).toBe("corrected body");
+  } finally {
+    await close(api, context);
+  }
+});

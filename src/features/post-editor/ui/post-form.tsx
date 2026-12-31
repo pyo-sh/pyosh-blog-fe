@@ -29,7 +29,10 @@ import {
   attachmentRanges,
   legacyAttachmentComments,
 } from "../lib/attachment-ranges";
-import { imageDestinations } from "../lib/image-destinations";
+import {
+  imageDestinations,
+  imageUploadTargets,
+} from "../lib/image-destinations";
 import {
   AttachmentQueue,
   getPendingImageIds,
@@ -539,9 +542,7 @@ function PostFormSession({
       setShowPublishConfirm(false);
       if (error instanceof ApiResponseError && error.invalidReferences) {
         setInvalidReferences(error.invalidReferences);
-        setSubmitError(
-          "사용할 수 없는 이미지가 있습니다. 아래 항목을 다시 선택하거나 주소를 교체·제거하세요.",
-        );
+        setAttachmentDisplaySource(session.getSnapshot().doc.toString());
       }
       setPendingIntent(null);
       toast.error(getErrorMessage(error, "글 저장에 실패했습니다."));
@@ -623,6 +624,30 @@ function PostFormSession({
       scannedLegacyIds,
       ranges,
       session,
+    ],
+  );
+  const actionableReferences = useMemo(
+    () =>
+      invalidReferences.filter((reference) => {
+        if (reference.field === "thumbnailUrl") {
+          return (
+            toCanonicalAssetUrl(reference.url) ===
+            toCanonicalAssetUrl(thumbnail.url)
+          );
+        }
+
+        return attachmentDisplaySource === previewContent
+          ? session.imageTargets(reference.url).length > 0
+          : imageUploadTargets(attachmentDisplaySource, reference.url).length >
+              0;
+      }),
+    [
+      attachmentDisplaySource,
+      invalidReferences,
+      previewContent,
+      ranges,
+      session,
+      thumbnail.url,
     ],
   );
   const ownedIds = new Set(ranges.map(({ uploadId }) => uploadId));
@@ -754,10 +779,6 @@ function PostFormSession({
       if (!image) return;
       session.track(targets.map((target) => ({ target, image })));
     } else session.removeTargets(targets);
-
-    setInvalidReferences((current) =>
-      current.filter((item) => item !== reference),
-    );
   }
 
   function insertExistingAsset(asset: Asset) {
@@ -1059,7 +1080,7 @@ function PostFormSession({
                 event.target.value = "";
               }}
             />
-            {invalidReferences.map((reference, index) => (
+            {actionableReferences.map((reference, index) => (
               <p role="alert" key={index}>
                 {reference.field === "thumbnailUrl" ? "썸네일" : "본문 이미지"}:{" "}
                 {reference.url} ({reference.reason}) —{" "}

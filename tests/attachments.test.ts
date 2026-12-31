@@ -663,3 +663,20 @@ test("undoing a completion after correcting placement restores an actionable ran
   assert.equal(editor.state.field(attachmentRanges)[0].paused, true);
   assert.equal(editor.state.field(attachmentRanges)[0].blocked, false);
 });
+
+test("legacy recovery distinguishes opaque IDs that differ by trailing whitespace", () => {
+  const source = "![first](<pending-upload:x >) ![second](pending-upload:x)";
+  assert.deepEqual(getPendingImageIds(source), ["x ", "x"]);
+  const [first] = imageUploadTargets(source, "pending-upload:x ");
+  const [second] = imageUploadTargets(source, "pending-upload:x");
+  assert.equal(
+    source.slice(first.from, first.to),
+    "![first](<pending-upload:x >)",
+  );
+  assert.equal(
+    source.slice(second.from, second.to),
+    "![second](pending-upload:x)",
+  );
+  assert.equal(imageUploadTargets(source, "pending-upload:x ").length, 1);
+  assert.equal(imageUploadTargets(source, "pending-upload:x").length, 1);
+});
