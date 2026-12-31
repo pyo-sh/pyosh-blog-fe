@@ -1,4 +1,5 @@
 import { history } from "@codemirror/commands";
+import { markdownLanguage } from "@codemirror/lang-markdown";
 import {
   Compartment,
   EditorState,
@@ -73,6 +74,12 @@ export class PostEditSession {
   private nextRangeKey = 0;
   private syncQueued = false;
   private unsubscribeQueue: (() => void) | undefined;
+  private blockedRetry: ReturnType<typeof setTimeout> | undefined;
+  private failedPlacements = new Map<number, { from: number; to: number }>();
+  private placementTree:
+    | ReturnType<typeof markdownLanguage.parser.parse>
+    | undefined;
+
   private baseline: EditorContent;
 
   constructor(
@@ -84,13 +91,16 @@ export class PostEditSession {
   }
 
   start() {
-    this.unsubscribeQueue = this.queue.subscribe(this.scheduleSync);
+    this.unsubscribeQueue = this.queue.subscribeCompletion(this.scheduleSync);
     this.queue.activate();
+    this.scheduleSync();
+    this.scheduleBlockedRetry();
   }
 
   stop() {
     this.unsubscribeQueue?.();
     this.unsubscribeQueue = undefined;
+    this.cancelBlockedRetry();
     this.queue.dispose();
   }
 
@@ -142,6 +152,9 @@ export class PostEditSession {
   }
 
   reset(content: EditorContent) {
+    this.cancelBlockedRetry();
+    this.failedPlacements.clear();
+    this.placementTree = undefined;
     const state = this.createState(content, this.state.readOnly);
     this.baseline = { ...content, contentMd: state.doc.toString() };
     this.view?.setState(state);
@@ -303,7 +316,7 @@ export class PostEditSession {
       effects: resumeRanges.of(id),
       annotations: Transaction.addToHistory.of(false),
     });
-    this.syncUploads();
+    this.syncUploads(id);
   }
 
   moveToCursor(id: string) {
@@ -334,7 +347,7 @@ export class PostEditSession {
     };
     if (!this.uploadEdit(moved, image.uploadedUrl, image.alt)) return false;
     this.dispatch(addAttachmentRanges([moved], [range.key]));
-    this.syncUploads();
+    this.syncUploads(id);
 
     return true;
   }
@@ -342,6 +355,12 @@ export class PostEditSession {
   beginSave(): SaveResult {
     if (this.state.readOnly) return { status: "locked" };
     this.syncUploads();
+    if (!this.view?.composing) {
+      this.cancelBlockedRetry();
+      while (this.retryBlockedPlacement()) {
+        // Each attempt records a failure for the current document or removes a range.
+      }
+    }
     const { url, uploadId } = this.state.field(thumbnailField);
     const contentMd = this.state.doc.toString();
     if (
@@ -392,6 +411,19 @@ export class PostEditSession {
   private accept(state: EditorState) {
     const previous = this.state;
     this.state = state;
+    if (previous.doc !== state.doc) {
+      this.failedPlacements.clear();
+      this.placementTree = undefined;
+    } else if (
+      previous.field(attachmentRanges) !== state.field(attachmentRanges)
+    ) {
+      const owned = new Set(
+        state.field(attachmentRanges).map(({ key }) => key),
+      );
+      for (const key of this.failedPlacements.keys()) {
+        if (!owned.has(key)) this.failedPlacements.delete(key);
+      }
+    }
     if (
       previous.doc !== state.doc ||
       previous.field(attachmentRanges) !== state.field(attachmentRanges) ||
@@ -400,6 +432,13 @@ export class PostEditSession {
     ) {
       this.listeners.forEach((listener) => listener());
       this.scheduleSync();
+      if (
+        previous.doc !== state.doc ||
+        previous.readOnly !== state.readOnly ||
+        previous.field(attachmentRanges) !== state.field(attachmentRanges)
+      ) {
+        this.scheduleBlockedRetry();
+      }
     }
   }
 
@@ -418,6 +457,82 @@ export class PostEditSession {
     });
   };
 
+  private cancelBlockedRetry() {
+    clearTimeout(this.blockedRetry);
+    this.blockedRetry = undefined;
+  }
+
+  private nextBlockedPlacement() {
+    const uploads = this.queue.getSnapshot();
+    const ranges = this.state.field(attachmentRanges);
+
+    return ranges.find((range) => {
+      if (
+        !range.blocked ||
+        range.paused ||
+        !uploads.get(range.uploadId)?.uploadedUrl
+      )
+        return false;
+
+      const failed = this.failedPlacements.get(range.key);
+
+      return failed?.from !== range.from || failed.to !== range.to;
+    });
+  }
+
+  private scheduleBlockedRetry(delay = 150) {
+    this.cancelBlockedRetry();
+    if (
+      !this.unsubscribeQueue ||
+      this.state.readOnly ||
+      !this.nextBlockedPlacement()
+    )
+      return;
+    this.blockedRetry = setTimeout(() => {
+      this.blockedRetry = undefined;
+      if (this.view?.composing) {
+        this.scheduleBlockedRetry();
+
+        return;
+      }
+      if (this.retryBlockedPlacement()) this.scheduleBlockedRetry(0);
+    }, delay);
+  }
+
+  private retryBlockedPlacement() {
+    if (this.state.readOnly) return false;
+    const range = this.nextBlockedPlacement();
+    if (!range) return false;
+    const image = this.queue.getSnapshot().get(range.uploadId);
+    if (!image?.uploadedUrl) return false;
+    this.applyUpload(range, image.uploadedUrl, image.alt);
+
+    return true;
+  }
+
+  private staysInsideFence(range: AttachmentRange, insert: string) {
+    // The edit must leave the opening and closing markers and any container
+    // prefixes untouched. Leave all other contexts to renderer validation.
+    if (range.kind !== "insert" || !/^\n?!\[[^\n\r]*$/.test(insert))
+      return false;
+    const line = this.state.doc.lineAt(range.from);
+    if (range.to > line.to || range.from === line.from) return false;
+    const prefix = this.state.sliceDoc(line.from, range.from);
+    if (!/[^ \t`~]/.test(prefix) || /^ {0,3}(?:`{3,}|~{3,})/.test(prefix))
+      return false;
+    this.placementTree ??= markdownLanguage.parser.parse(
+      this.state.doc.toString(),
+    );
+    const node = this.placementTree.resolveInner(range.from, -1);
+
+    return (
+      node.name === "CodeText" &&
+      node.to >= range.to &&
+      node.parent?.name === "FencedCode" &&
+      node.parent.parent?.name === "Document"
+    );
+  }
+
   private applyThumbnail(thumbnail: Thumbnail) {
     const previous = this.state.field(thumbnailField);
     this.dispatch({
@@ -431,13 +546,13 @@ export class PostEditSession {
 
   private uploadEdit(range: AttachmentRange, url: string, alt: string) {
     const { from, to } = range;
-    const source = this.state.doc.toString();
     let imageFrom = from;
     let changes = { from, to, insert: "" };
     if (range.kind === "image" && range.url !== undefined) {
-      const target = imageUploadTargets(source, range.url).find(
-        (usage) => usage.from === from && usage.to === to,
-      );
+      const target = imageUploadTargets(
+        this.state.doc.toString(),
+        range.url,
+      ).find((usage) => usage.from === from && usage.to === to);
       if (!target) return;
       changes = {
         from: target.replaceFrom,
@@ -448,7 +563,9 @@ export class PostEditSession {
       const separator = range.separator ?? "";
       changes.insert = separator + markdownImage(range.alt ?? alt, url);
       imageFrom += separator.length;
+      if (range.blocked && this.staysInsideFence(range, changes.insert)) return;
     }
+    const source = this.state.doc.toString();
     const proposed =
       source.slice(0, changes.from) + changes.insert + source.slice(changes.to);
     const imageEnd = to + changes.insert.length - (changes.to - changes.from);
@@ -470,15 +587,18 @@ export class PostEditSession {
         effects: completeRange.of(range.key),
         annotations: attachmentHistory,
       });
-    } else if (!range.blocked) {
-      this.dispatch({
-        effects: blockRange.of(range.key),
-        annotations: Transaction.addToHistory.of(false),
-      });
+    } else {
+      this.failedPlacements.set(range.key, { from: range.from, to: range.to });
+      if (!range.blocked) {
+        this.dispatch({
+          effects: blockRange.of(range.key),
+          annotations: Transaction.addToHistory.of(false),
+        });
+      }
     }
   }
 
-  private syncUploads() {
+  private syncUploads(onlyId?: string) {
     if (this.state.readOnly) return;
     const current = this.state.field(attachmentRanges);
     const thumbnail = this.state.field(thumbnailField);
@@ -487,17 +607,31 @@ export class PostEditSession {
       new Set(current.map(({ uploadId }) => uploadId)),
     );
     const uploads = this.queue.getSnapshot();
-    for (const { key } of current) {
+    for (const candidate of current) {
+      if (
+        candidate.blocked ||
+        candidate.paused ||
+        (onlyId && candidate.uploadId !== onlyId) ||
+        !uploads.get(candidate.uploadId)?.uploadedUrl
+      )
+        continue;
+      const { key } = candidate;
       const range = this.state
         .field(attachmentRanges)
         .find((item) => item.key === key);
-      if (!range || range.paused) continue;
+      if (
+        !range ||
+        range.paused ||
+        range.blocked ||
+        (onlyId && range.uploadId !== onlyId)
+      )
+        continue;
       const uploaded = uploads.get(range.uploadId);
       if (uploaded?.uploadedUrl)
         this.applyUpload(range, uploaded.uploadedUrl, uploaded.alt);
     }
-    const url =
-      thumbnail.uploadId && uploads.get(thumbnail.uploadId)?.uploadedUrl;
+    const { uploadId } = this.state.field(thumbnailField);
+    const url = uploadId && this.queue.getSnapshot().get(uploadId)?.uploadedUrl;
     if (url) this.applyThumbnail({ url, uploadId: null });
   }
 }

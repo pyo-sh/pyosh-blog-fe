@@ -98,6 +98,7 @@ const delay = (ms: number, signal: AbortSignal) =>
 export class AttachmentQueue {
   private images = new Map<string, PendingImage>();
   private listeners = new Set<() => void>();
+  private completionListeners = new Set<() => void>();
   private requests = new Map<string, AbortController>();
   private active = 0;
   private disposed = false;
@@ -127,6 +128,12 @@ export class AttachmentQueue {
       this.listeners.delete(listener);
     };
   };
+
+  subscribeCompletion(listener: () => void) {
+    this.completionListeners.add(listener);
+
+    return () => this.completionListeners.delete(listener);
+  }
 
   add(
     file: File,
@@ -222,6 +229,7 @@ export class AttachmentQueue {
       }),
     );
     this.listeners.clear();
+    this.completionListeners.clear();
   }
 
   private update(id: string, patch: Partial<PendingImage>) {
@@ -229,6 +237,9 @@ export class AttachmentQueue {
     if (!current || this.disposed) return;
     this.images = new Map(this.images).set(id, { ...current, ...patch });
     this.listeners.forEach((listener) => listener());
+    if (patch.uploadedUrl && patch.uploadedUrl !== current.uploadedUrl) {
+      this.completionListeners.forEach((listener) => listener());
+    }
   }
 
   private pump() {

@@ -248,7 +248,8 @@ export function AssetPickerModal({
 
           {!assetsQuery.isPending &&
           !assetsQuery.isError &&
-          assets.length === 0 ? (
+          assets.length === 0 &&
+          sessionCandidates.length === 0 ? (
             <div className="rounded-[1.25rem] border border-dashed border-border-3 px-6 py-12 text-center">
               <p className="text-lg font-semibold text-text-1">
                 표시할 에셋이 없습니다.
@@ -282,9 +283,14 @@ export function AssetPickerModal({
           <div className="text-sm text-text-4">
             {meta
               ? meta.total === 0
-                ? "표시할 에셋이 없습니다."
-                : `총 ${meta.total}개 중 ${(meta.page - 1) * meta.limit + 1}-${(meta.page - 1) * meta.limit + rawAssets.length}`
+                ? "영구 에셋 0개"
+                : `영구 에셋 ${meta.total}개 중 ${(meta.page - 1) * meta.limit + 1}-${(meta.page - 1) * meta.limit + rawAssets.length}`
               : "페이지 정보를 불러오는 중입니다."}
+            {sessionCandidates.length > 0 && (
+              <span className="ml-2">
+                현재 글 첨부 {sessionCandidates.length}개
+              </span>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center justify-end gap-3">

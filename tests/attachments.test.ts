@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { setImmediate } from "node:timers/promises";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { ApiResponseError } from "../src/shared/api/types";
+import { markdownLanguage } from "@codemirror/lang-markdown";
 import { history, redo, undo } from "@codemirror/commands";
 import { EditorState, type Transaction } from "@codemirror/state";
 import {
@@ -171,11 +172,13 @@ test("only actual comments are legacy recovery targets", () => {
 
 function deferredSession(contentMd = "") {
   const pending = new Map<string, (asset: TemporaryAsset) => void>();
+  const progress = new Map<string, (value: number) => void>();
   const queue = new AttachmentQueue(
-    (file) =>
+    (file, _id, options) =>
       new Promise<TemporaryAsset>((resolve) => {
         // Ignore cancellation here deliberately. The queue must ignore late responses.
         pending.set(file.name, resolve);
+        progress.set(file.name, options.onProgress);
       }),
   );
   const session = new PostEditSession({ contentMd, thumbnailUrl: "" }, queue);
@@ -190,7 +193,7 @@ function deferredSession(contentMd = "") {
     item({ url: `/uploads/${fileName}` } as TemporaryAsset);
     await setImmediate();
   }
-  return { session, upload, finish };
+  return { session, upload, finish, progress };
 }
 
 test("same-position uploads publish in insertion order even when results arrive in reverse", async () => {
@@ -697,6 +700,85 @@ test("discarding a canceled thumbnail replacement preserves the selected URL", a
       status: "ready",
       content: { contentMd: "", thumbnailUrl: "/uploads/original.png" },
     });
+  } finally {
+    session.stop();
+  }
+});
+
+test("blocked attachments share fence analysis after typing and ignore upload progress", async (t) => {
+  const opening = "```md\n";
+  const source = opening + "example\n".repeat(5000);
+  const { session, upload, finish, progress } = deferredSession(source);
+  try {
+    session["dispatch"]({ selection: { anchor: opening.length + 3 } });
+    session.insert([upload("one"), upload("two"), upload("three")]);
+    await finish("one");
+    await finish("two");
+    await finish("three");
+    assert.equal(session.getSnapshot().field(attachmentRanges).filter(({ blocked }) => blocked).length, 3);
+
+    session.attachThumbnail(upload("thumb", "thumbnail"));
+    await setImmediate();
+    const notify = progress.get("thumb.png");
+    assert.ok(notify);
+    const parse = t.mock.method(markdownLanguage.parser, "parse");
+    for (let i = 0; i < 5; i++) {
+      notify(i * 10);
+      await setImmediate();
+    }
+    assert.equal(parse.mock.callCount(), 0);
+
+    for (let i = 0; i < 5; i++) {
+      session["dispatch"]({
+        changes: { from: session.getSnapshot().doc.length, insert: "x" },
+      });
+      await setImmediate();
+    }
+    assert.equal(parse.mock.callCount(), 0);
+    // Force the same scheduled work to finish through the save entry point.
+    assert.deepEqual(session.beginSave(), { status: "pending" });
+    assert.equal(parse.mock.callCount(), 1);
+    assert.deepEqual(session.beginSave(), { status: "pending" });
+    assert.equal(parse.mock.callCount(), 1);
+
+    await finish("thumb");
+    session["dispatch"]({ changes: { from: 0, to: opening.length } });
+    const result = session.beginSave();
+    assert.equal(result.status, "ready");
+    if (result.status === "ready") {
+      assert.match(result.content.contentMd, /!\[one\]\(\/uploads\/one.png\).*\n!\[two\]\(\/uploads\/two.png\)\n!\[three\]\(\/uploads\/three.png\)/);
+      assert.equal(result.content.thumbnailUrl, "/uploads/thumb.png");
+    }
+  } finally {
+    session.stop();
+  }
+});
+
+test("automatic fence recovery applies only live ranges and undo pauses the result", async () => {
+  const opening = "```md\n";
+  const { session, upload, finish } = deferredSession(opening + "example");
+  try {
+    const first = upload("live");
+    const removed = upload("removed");
+    session["dispatch"]({ selection: { anchor: opening.length + 3 } });
+    session.insert([first, removed]);
+    await finish("live");
+    await finish("removed");
+    session["dispatch"]({ changes: { from: 0, to: opening.length } });
+    session.removeAttachment(removed.id, false);
+
+    await delay(200);
+    assert.equal(session.getSnapshot().doc.toString(), "exa![live](/uploads/live.png)mple");
+    const editor = {
+      get state() { return session.getSnapshot(); },
+      dispatch(transaction: Transaction) { session["accept"](transaction.state); },
+    };
+    assert.equal(undo(editor), true);
+    await delay(200);
+    assert.equal(session.getSnapshot().doc.toString(), "example");
+    assert.equal(session.getSnapshot().field(attachmentRanges)[0].paused, true);
+    assert.equal(redo(editor), true);
+    assert.equal(session.getSnapshot().doc.toString(), "exa![live](/uploads/live.png)mple");
   } finally {
     session.stop();
   }
