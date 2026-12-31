@@ -178,7 +178,7 @@ function deferredSession(contentMd = "") {
       new Promise<TemporaryAsset>((resolve) => {
         // Ignore cancellation here deliberately. The queue must ignore late responses.
         pending.set(file.name, resolve);
-        progress.set(file.name, options.onProgress);
+        if (options.onProgress) progress.set(file.name, options.onProgress);
       }),
   );
   const session = new PostEditSession({ contentMd, thumbnailUrl: "" }, queue);
