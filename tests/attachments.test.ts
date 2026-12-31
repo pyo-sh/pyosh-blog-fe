@@ -418,12 +418,27 @@ test("temporary API sends one file, UUID metadata, credentials and CSRF; validat
         request.url.endsWith("/assets/upload/temporary"),
       ),
     );
+    clearCsrfToken();
+    let finishToken!: (response: Response) => void;
+    let tokenRequests = 0;
+    globalThis.fetch = () => {
+      tokenRequests++;
+      return new Promise((resolve) => { finishToken = resolve; });
+    };
+    status = 201;
+    response = { assets: [asset(id)] };
+    const countBeforeCancel = requests.length;
     const controller = new AbortController();
+    const canceled = uploadTemporaryAsset(file(), id, { signal: controller.signal });
+    const unaffected = uploadTemporaryAsset(file(), id, options);
     controller.abort();
-    await assert.rejects(
-      uploadTemporaryAsset(file(), id, { signal: controller.signal }),
-      { name: "AbortError" },
-    );
+    await assert.rejects(canceled, { name: "AbortError" });
+    assert.equal(requests.length, countBeforeCancel);
+    assert.equal(tokenRequests, 1);
+    finishToken(new Response(JSON.stringify({ token: "shared-token" })));
+    assert.equal((await unaffected).url, asset(id).url);
+    assert.equal(requests.length, countBeforeCancel + 1);
+    assert.equal(requests.at(-1)?.csrf, "shared-token");
   } finally {
     globalThis.fetch = originalFetch;
     globalThis.XMLHttpRequest = originalXHR;
@@ -502,8 +517,7 @@ test("category preparation is frozen for idempotent retries and cancellation pre
   canceled.dispose();
 });
 
-test("cancel and retry during category preparation queues the intent until the canceled attempt releases its slot", async () => {
-  let prepared!: (id: number) => void;
+test("canceling all stalled preparations releases the three slots and allows retry", async () => {
   let preparations = 0;
   const calls: string[] = [];
   const queue = new AttachmentQueue(
@@ -511,23 +525,48 @@ test("cancel and retry during category preparation queues the intent until the c
       calls.push(id);
       return asset(id);
     },
-    () =>
-      ++preparations === 1
-        ? new Promise((resolve) => {
-            prepared = resolve;
-          })
-        : Promise.resolve(2),
+    () => ++preparations <= 3 ? new Promise(() => {}) : Promise.resolve(2),
   );
-  const image = queue.add(file(), "thumbnail");
-  await tick();
-  queue.cancel(image.id);
-  queue.retry(image.id);
-  assert.equal(queue.getSnapshot().get(image.id)?.status, "pending");
-  prepared(2);
-  await tick();
-  assert.deepEqual(calls, [image.id]);
-  assert.equal(queue.getSnapshot().get(image.id)?.status, "uploaded");
-  queue.dispose();
+  try {
+    const stalled = Array.from({ length: 3 }, () => queue.add(file()));
+    await tick();
+    const next = queue.add(file());
+    await tick();
+    assert.equal(queue.getSnapshot().get(next.id)?.status, "pending");
+    for (const image of stalled) queue.cancel(image.id);
+    queue.retry(stalled[0].id);
+    await tick();
+    assert.deepEqual(new Set(calls), new Set([next.id, stalled[0].id]));
+    assert.equal(queue.getSnapshot().get(next.id)?.status, "uploaded");
+    assert.equal(queue.getSnapshot().get(stalled[0].id)?.status, "uploaded");
+    assert.equal(queue.getSnapshot().get(stalled[1].id)?.status, "canceled");
+  } finally {
+    queue.dispose();
+  }
+});
+
+test("a category preparation timeout releases the slot and keeps the file retryable", async (t) => {
+  const timeout = new AbortController();
+  const timeoutMock = t.mock.method(AbortSignal, "timeout", () => timeout.signal);
+  let preparations = 0;
+  const queue = new AttachmentQueue(
+    async (_, id) => asset(id),
+    () => ++preparations === 1 ? new Promise(() => {}) : Promise.resolve(2),
+  );
+  try {
+    const image = queue.add(file());
+    await tick();
+    timeout.abort(new DOMException("Timed out", "TimeoutError"));
+    await tick();
+    assert.equal(queue.getSnapshot().get(image.id)?.status, "error");
+    assert.ok(queue.getSnapshot().get(image.id)?.file);
+    timeoutMock.mock.restore();
+    queue.retry(image.id);
+    await tick();
+    assert.equal(queue.getSnapshot().get(image.id)?.status, "uploaded");
+  } finally {
+    queue.dispose();
+  }
 });
 
 test("editing a tracked image description keeps its destination ownership", () => {

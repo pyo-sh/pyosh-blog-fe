@@ -19,6 +19,7 @@ import {
 } from "@shared/api";
 import { PUBLIC_API_URL } from "@shared/config/public-api-url";
 import { normalizeAssetUrl, toCanonicalAssetUrl } from "@shared/lib/asset-url";
+import { awaitWithAbort } from "@shared/lib/await-with-abort";
 
 /** Editor attachments never fall back to the permanent management endpoint. */
 export async function uploadTemporaryAsset(
@@ -30,7 +31,8 @@ export async function uploadTemporaryAsset(
     metadata?: AssetUploadMetadata;
   },
 ): Promise<TemporaryAsset> {
-  const csrfToken = await getCsrfToken();
+  options.signal.throwIfAborted();
+  const csrfToken = await awaitWithAbort(getCsrfToken(), options.signal);
   options.signal.throwIfAborted();
 
   return new Promise((resolve, reject) => {
@@ -226,6 +228,7 @@ export async function uploadAssets(
 export async function fetchAssetCategories(): Promise<AssetCategory[]> {
   const response = await clientFetch<{ data: AssetCategory[] }>(
     "/assets/categories",
+    { signal: AbortSignal.timeout(15_000) },
   );
 
   return response.data;

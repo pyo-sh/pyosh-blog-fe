@@ -10,6 +10,7 @@ import type {
 } from "@entities/asset/model";
 import { uploadTemporaryAsset } from "@entities/asset/api";
 import { ApiResponseError } from "@shared/api/types";
+import { awaitWithAbort } from "@shared/lib/await-with-abort";
 
 export const MAX_PENDING_IMAGE_SIZE = 10 * 1024 * 1024;
 export const ACCEPTED_PENDING_IMAGE_TYPES = new Set([
@@ -264,7 +265,20 @@ export class AttachmentQueue {
     try {
       const metadata = { ...image.metadata };
       if (metadata.categoryId === undefined && this.resolveCategory) {
-        metadata.categoryId = await this.resolveCategory(image.kind);
+        if (!current()) return;
+        const timeout = AbortSignal.timeout(15_000);
+        try {
+          metadata.categoryId = await awaitWithAbort(
+            this.resolveCategory(image.kind),
+            AbortSignal.any([controller.signal, timeout]),
+          );
+        } catch (error) {
+          if (timeout.aborted)
+            throw new Error(
+              "첨부 분류 확인 시간이 초과됐습니다. 다시 시도하세요.",
+            );
+          throw error;
+        }
         if (!current()) return;
         this.update(image.id, { metadata });
       }
