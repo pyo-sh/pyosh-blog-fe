@@ -502,25 +502,41 @@ function PostFormSession({
     ]);
 
   const mutation = useMutation({
+    networkMode: "always",
+    retry: false,
     mutationFn: async (nextValues: PostFormValues) => {
-      const payload = buildPayload(nextValues);
+      if (!navigator.onLine) {
+        throw new Error("오프라인 상태입니다. 연결 후 다시 저장해 주세요.");
+      }
 
-      if (mode === "edit") {
-        if (postId === undefined) {
-          throw new Error("수정할 글 ID가 없습니다.");
+      const payload = buildPayload(nextValues);
+      const signal = AbortSignal.timeout(30_000);
+
+      try {
+        if (mode === "edit") {
+          if (postId === undefined) {
+            throw new Error("수정할 글 ID가 없습니다.");
+          }
+
+          return await updatePost(postId, payload, signal);
         }
 
-        return updatePost(postId, payload);
-      }
+        return await createPost(payload, signal);
+      } catch (error) {
+        if (signal.aborted || error instanceof TypeError) {
+          throw new Error(
+            "저장 결과를 확인할 수 없습니다. 다시 저장하기 전에 게시글 목록을 확인해 주세요.",
+            { cause: error },
+          );
+        }
 
-      return createPost(payload);
+        throw error;
+      }
     },
-    onSuccess: async (post) => {
-      if (!mountedRef.current) {
-        await invalidateSavedPost(post.id);
+    onSuccess: (post) => {
+      void invalidateSavedPost(post.id);
+      if (!mountedRef.current) return;
 
-        return;
-      }
       const persistedValues = mapPostToFormValues(post);
       metadataRef.current = postMetadata(persistedValues);
       cleanMetadataSignature.current = JSON.stringify(metadataRef.current);
@@ -531,8 +547,7 @@ function PostFormSession({
       setPendingIntent(null);
       setShowPublishConfirm(false);
       hydrationSignature.current = nextInitialSignature;
-      await invalidateSavedPost(post.id);
-      if (mountedRef.current) onSuccess?.(post);
+      onSuccess?.(post);
     },
     onSettled: () => {
       session.endSave();

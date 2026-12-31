@@ -184,8 +184,12 @@ export async function fetchPinnedPostCount(): Promise<number> {
   return response.pinnedCount;
 }
 
-export async function createPost(body: CreatePostBody): Promise<PostDetail> {
+export async function createPost(
+  body: CreatePostBody,
+  signal?: AbortSignal,
+): Promise<PostDetail> {
   const response = await clientMutate<PostDetailResponse>("/admin/posts", {
+    signal,
     body: JSON.stringify(body),
   });
 
@@ -218,11 +222,13 @@ export async function hardDeletePost(id: number): Promise<void> {
 export async function updatePost(
   id: number,
   body: UpdatePostBody,
+  signal?: AbortSignal,
 ): Promise<PostDetail> {
   const response = await clientMutate<PostDetailResponse>(
     `/admin/posts/${id}`,
     {
       method: "PATCH",
+      signal,
       body: JSON.stringify(body),
     },
   );

@@ -953,3 +953,106 @@ test("discarding a failed thumbnail replacement keeps the previous thumbnail on 
     await close(api, context);
   }
 });
+
+test("offline save releases the editor and reconnecting only saves on request", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi();
+  await start(api);
+  try {
+    await openEditor(page, context);
+    await editor(page).click();
+    await page.keyboard.insertText("Before offline save");
+    await context.setOffline(true);
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect(
+      page.getByText("오프라인 상태입니다. 연결 후 다시 저장해 주세요."),
+    ).toBeVisible();
+    await expect(editor(page)).toBeEditable();
+    await editor(page).press("End");
+    await page.keyboard.insertText(" and edited offline");
+    await expect
+      .poll(() => source(page))
+      .toBe("Before offline save and edited offline");
+    expect(api.saveAttempts).toBe(0);
+
+    await context.setOffline(false);
+    await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(true);
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect.poll(() => api.posts.length).toBe(1);
+    expect(api.saveAttempts).toBe(1);
+    expect(api.posts[0].contentMd).toBe(
+      "Before offline save and edited offline",
+    );
+  } finally {
+    await context.setOffline(false);
+    await close(api, context);
+  }
+});
+
+test("a save whose response times out releases the draft and reports an unknown result", async ({
+  page,
+  context,
+}) => {
+  const api = mockApi();
+  const releaseSave = api.holdSave();
+  await start(api);
+  try {
+    await page.addInitScript(() => {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      AbortSignal.timeout = (milliseconds) =>
+        timeout(milliseconds === 30_000 ? 1000 : milliseconds);
+    });
+    await openEditor(page, context);
+    await editor(page).click();
+    await page.keyboard.insertText("Draft with delayed response");
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect.poll(() => api.saveAttempts).toBe(1);
+    await expect(
+      page.getByText(
+        "저장 결과를 확인할 수 없습니다. 다시 저장하기 전에 게시글 목록을 확인해 주세요.",
+      ),
+    ).toBeVisible();
+    await expect(editor(page)).toBeEditable();
+    await expect.poll(() => source(page)).toBe("Draft with delayed response");
+    releaseSave();
+    await expect.poll(() => api.posts.length).toBe(1);
+    expect(api.saveAttempts).toBe(1);
+  } finally {
+    releaseSave();
+    await close(api, context);
+  }
+});
+
+for (const selected of [false, true]) {
+  test(`reselecting a file ${selected ? "preserves selected alt text" : "uses the replacement filename"}`, async ({
+    page,
+    context,
+  }) => {
+    const api = mockApi({ failNames: new Set(["original-alt-0.png"]) });
+    await start(api);
+    try {
+      await openEditor(page, context);
+      if (selected) {
+        await editor(page).click();
+        await page.keyboard.insertText("Selected description");
+        await editor(page).press("ControlOrMeta+a");
+      }
+      await attach(page, "original-alt", 1);
+      const reselect = page.getByRole("button", {
+        name: "파일 다시 선택",
+        exact: true,
+      });
+      const chooser = page.waitForEvent("filechooser");
+      await reselect.click();
+      await (await chooser).setFiles(files("replacement-alt", 1));
+      const alt = selected ? "Selected description" : "replacement-alt-0";
+      await expect
+        .poll(() => source(page))
+        .toBe(`![${alt}](/uploads/replacement-alt-0.png)`);
+    } finally {
+      await close(api, context);
+    }
+  });
+}

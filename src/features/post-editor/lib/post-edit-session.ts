@@ -206,7 +206,7 @@ export class PostEditSession {
           kind: "insert",
           from: index === 0 ? start : anchor,
           to: anchor,
-          alt: (index === 0 && selected) || image.alt,
+          alt: index === 0 && selected ? selected : undefined,
           separator: index > 0 ? "\n" : "",
         },
       })),
