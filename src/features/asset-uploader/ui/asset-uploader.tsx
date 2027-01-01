@@ -37,6 +37,7 @@ import { cn } from "@shared/lib/style-utils";
 import { Modal } from "@shared/ui/libs";
 
 const PAGE_SIZE = 18;
+const GALLERY_INLINE_DETAIL_MEDIA_QUERY = "(min-width: 67.5rem)";
 const MAX_FILES = 5;
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const ACCEPTED_TYPES = new Set([
@@ -332,9 +333,7 @@ export function AssetUploader({
     },
     onSuccess: async () => {
       toast.success("에셋 카테고리를 저장했습니다.");
-      await queryClient.invalidateQueries({
-        queryKey: adminAssetKeys.categories(),
-      });
+      await queryClient.invalidateQueries({ queryKey: adminAssetKeys.all() });
     },
     onError: (error) => {
       toast.error(getErrorMessage(error, "카테고리 저장에 실패했습니다."));
@@ -686,9 +685,18 @@ export function AssetUploader({
       detailTrigger.current = document.activeElement;
     }
     setDetailAssetId(id);
-    if (embedded && detailAssetId === null) {
-      requestAnimationFrame(() => detailPanel.current?.focus());
-    }
+    if (!embedded) return;
+
+    const isStacked = !window.matchMedia(GALLERY_INLINE_DETAIL_MEDIA_QUERY)
+      .matches;
+    if (detailAssetId !== null && !isStacked) return;
+
+    requestAnimationFrame(() => {
+      const panel = detailPanel.current;
+      panel?.focus({ preventScroll: isStacked });
+      if (isStacked)
+        panel?.scrollIntoView({ block: "start", inline: "nearest" });
+    });
   }
 
   function closeDetail() {

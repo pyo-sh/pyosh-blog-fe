@@ -129,6 +129,18 @@ test("management uploads, metadata edits and delete confirmation share the manag
   await expect(updatedTile).toContainText("작업 사진");
   await button(detail, "에셋 상세 닫기").click();
 
+  await button(upload, "카테고리 관리").click();
+  const manager = page.getByRole("dialog", { name: "에셋 카테고리 관리" });
+  await manager
+    .getByRole("textbox", { name: "작업 사진 이름" })
+    .fill("작업 기록");
+  await button(manager, "저장").and(manager.locator("button:enabled")).click();
+  await expect(
+    manager.getByRole("textbox", { name: "작업 기록 이름" }),
+  ).toBeEnabled();
+  await button(manager, "카테고리 관리 닫기").click();
+  await expect(updatedTile).toContainText("작업 기록");
+
   const originalAsset = card(dialog, "gallery-01.png");
   await originalAsset.click();
   await button(detail, "삭제").click();
@@ -154,7 +166,7 @@ test("management uploads, metadata edits and delete confirmation share the manag
   await button(page, "에셋 관리 화면 보기").click();
   const managedAsset = tile(page, "management-upload-0.png");
   await expect(managedAsset).toContainText("편집기에서 바꾼 별명");
-  await expect(managedAsset).toContainText("작업 사진");
+  await expect(managedAsset).toContainText("작업 기록");
   await expect(card(page, "gallery-01.png")).toHaveCount(0);
 });
 
@@ -299,6 +311,13 @@ test("mobile gallery puts details below the grid and keeps the insert action in 
   await expect(detail.getByRole("textbox", { name: "별명" })).toHaveValue(
     "아침 바다 01",
   );
+
+  const secondAsset = card(dialog, "gallery-02.png");
+  await secondAsset.scrollIntoViewIfNeeded();
+  const updatedHeading = detail.getByRole("heading", { name: "숲길 02" });
+  await expect(detail.getByRole("heading")).not.toBeInViewport();
+  await secondAsset.click();
+  await expect(updatedHeading).toBeInViewport();
 
   await button(detail, "에셋 상세 닫기").click();
   await page.setViewportSize({ width: 667, height: 320 });
