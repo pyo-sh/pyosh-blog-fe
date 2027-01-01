@@ -23,7 +23,7 @@ async function attach(page: Page, prefix: string, count: number) {
   await page.getByRole("button", { name: "이미지 삽입", exact: true }).click();
   await page
     .getByRole("dialog", { name: "이미지 삽입" })
-    .locator('input[type="file"]')
+    .getByLabel("기기에서 본문에 추가")
     .setInputFiles(files(prefix, count));
 }
 async function start(api: ReturnType<typeof mockApi>) {

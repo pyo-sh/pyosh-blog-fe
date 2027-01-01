@@ -1,7 +1,9 @@
 import type { AssetCategory } from "@entities/asset";
+import { cn } from "@shared/lib/style-utils";
 import { DropSelect } from "@shared/ui/libs";
 
 interface AssetBulkActionBarProps {
+  embedded?: boolean;
   selectedCount: number;
   categories: AssetCategory[];
   bulkCategoryId: number | null;
@@ -16,6 +18,7 @@ interface AssetBulkActionBarProps {
 }
 
 export function AssetBulkActionBar({
+  embedded = false,
   selectedCount,
   categories,
   bulkCategoryId,
@@ -29,7 +32,12 @@ export function AssetBulkActionBar({
   onDone,
 }: AssetBulkActionBarProps) {
   return (
-    <div className="fixed bottom-0 left-0 right-0 z-20 md:left-[var(--admin-sidebar-offset)]">
+    <div
+      className={cn(
+        !embedded &&
+          "fixed bottom-0 left-0 right-0 z-20 md:left-[var(--admin-sidebar-offset)]",
+      )}
+    >
       <div className="flex flex-wrap items-center gap-3 border-t border-border-3 bg-[rgba(241,242,243,0.95)] px-4 py-3 backdrop-blur-md md:px-6 dark:bg-[rgba(19,20,21,0.94)]">
         <span className="text-sm font-medium text-text-1">
           선택됨 {selectedCount}개

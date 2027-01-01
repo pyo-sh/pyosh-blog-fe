@@ -19,7 +19,8 @@
     "test:attachments": "tsx --tsconfig tests/tsconfig.json --test tests/attachments.test.ts",
     "test:attachments:browser": "playwright test --config tests/attachments.playwright.config.ts",
     "test:attachments:integration": "playwright test --config tests/attachments-real.playwright.config.ts",
-    "test:attachments:hydration": "playwright test --config tests/attachments-hydration.playwright.config.ts"
+    "test:attachments:hydration": "playwright test --config tests/attachments-hydration.playwright.config.ts",
+    "test:editor-asset-gallery": "playwright test --config tests/editor-asset-gallery.playwright.config.ts"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.1",

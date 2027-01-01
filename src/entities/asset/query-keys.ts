@@ -14,13 +14,13 @@ function normalizeAdminAssetListParams(params: AdminAssetListKeyParams = {}) {
   };
 }
 
+const adminAssetsKey = ["admin", "assets"] as const;
+const adminAssetListsKey = [...adminAssetsKey, "list"] as const;
+
 export const adminAssetKeys = {
-  all: () => ["admin", "assets"] as const,
+  all: () => adminAssetsKey,
+  lists: () => adminAssetListsKey,
   list: (params: AdminAssetListKeyParams = {}) =>
-    [
-      ...adminAssetKeys.all(),
-      "list",
-      normalizeAdminAssetListParams(params),
-    ] as const,
+    [...adminAssetListsKey, normalizeAdminAssetListParams(params)] as const,
   categories: () => [...adminAssetKeys.all(), "categories"] as const,
 };

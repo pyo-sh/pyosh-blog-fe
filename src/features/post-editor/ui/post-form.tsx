@@ -1,6 +1,6 @@
 "use client";
 
-import type { FormEvent, ReactNode } from "react";
+import type { ComponentType, FormEvent, ReactNode } from "react";
 import {
   useEffect,
   useMemo,
@@ -17,7 +17,6 @@ import galleryWideLinear from "@iconify-icons/solar/gallery-wide-linear";
 import uploadLinear from "@iconify-icons/solar/upload-linear";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ImageGalleryModal } from "./image-gallery-modal";
 import { MarkdownEditor } from "./markdown-editor";
 import { MarkdownPreview } from "./markdown-preview";
 import { PostCardPreview } from "./post-card-preview";
@@ -80,7 +79,16 @@ type SubmitIntent =
   | "restore-draft"
   | "unpublish";
 
+interface ImageGalleryProps {
+  isOpen: boolean;
+  onClose: () => void;
+  onRestoreFocus?: () => void;
+  onInsertAsset: (asset: Asset) => void;
+  onSelectLocalFiles: (files: FileList | File[]) => void;
+}
+
 interface PostFormProps {
+  ImageGallery?: ComponentType<ImageGalleryProps>;
   mode?: "create" | "edit";
   postId?: number;
   initialValues?: Partial<PostFormValues>;
@@ -342,6 +350,7 @@ function PostFormSession({
   mode = "create",
   postId,
   initialValues,
+  ImageGallery,
   cancelLabel,
   onCancel,
   onSuccess,
@@ -1530,7 +1539,9 @@ function PostFormSession({
                     labelId="contentMdLabel"
                     value={previewContent}
                     onEditorReady={setEditorView}
-                    onImageButtonClick={() => setShowImageGallery(true)}
+                    onImageButtonClick={
+                      ImageGallery ? () => setShowImageGallery(true) : undefined
+                    }
                     onImageFiles={insertPendingFiles}
                     className="h-full min-h-0 [&_.cm-editor]:h-full [&_.cm-editor]:min-h-0 [&_.cm-scroller]:h-full [&_.cm-scroller]:min-h-0"
                   />
@@ -1648,12 +1659,15 @@ function PostFormSession({
         onClose={() => setShowPreviewModal(false)}
       />
 
-      <ImageGalleryModal
-        isOpen={showImageGallery}
-        onClose={() => setShowImageGallery(false)}
-        onSelectAsset={insertExistingAsset}
-        onSelectLocalFiles={insertPendingFiles}
-      />
+      {ImageGallery ? (
+        <ImageGallery
+          isOpen={showImageGallery}
+          onClose={() => setShowImageGallery(false)}
+          onRestoreFocus={() => editorView?.focus()}
+          onInsertAsset={insertExistingAsset}
+          onSelectLocalFiles={insertPendingFiles}
+        />
+      ) : null}
 
       <AssetPickerModal
         isOpen={showThumbnailPicker}

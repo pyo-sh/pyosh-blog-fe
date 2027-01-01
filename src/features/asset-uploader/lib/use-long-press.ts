@@ -1,13 +1,16 @@
 "use client";
 
-import type { PointerEvent as ReactPointerEvent } from "react";
+import type {
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+} from "react";
 import { useEffect, useRef, useState } from "react";
 
 const DEFAULT_HOLD_DURATION = 500;
 
 interface UseLongPressOptions {
   onLongPress: () => void;
-  onClick: () => void;
+  onClick: (event: ReactMouseEvent<HTMLElement>) => void;
   delay?: number;
 }
 
@@ -28,19 +31,13 @@ export function useLongPress({
     };
   }, []);
 
-  const clear = (shouldHandleClick: boolean) => {
+  const clear = () => {
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
 
     setIsPressing(false);
-
-    if (shouldHandleClick && !longPressTriggeredRef.current) {
-      onClick();
-    }
-
-    longPressTriggeredRef.current = false;
   };
 
   return {
@@ -59,9 +56,14 @@ export function useLongPress({
           onLongPress();
         }, delay);
       },
-      onPointerUp: () => clear(true),
-      onPointerLeave: () => clear(false),
-      onPointerCancel: () => clear(false),
+      onPointerUp: clear,
+      onPointerLeave: clear,
+      onPointerCancel: clear,
+      onClick: (event: ReactMouseEvent<HTMLElement>) => {
+        const wasLongPress = longPressTriggeredRef.current;
+        longPressTriggeredRef.current = false;
+        if (event.detail === 0 || !wasLongPress) onClick(event);
+      },
     },
   };
 }

@@ -34,7 +34,7 @@ test("editor and asset uploads resolve and decode canonical URLs after requery",
       .click();
     await page
       .getByRole("dialog", { name: "이미지 삽입" })
-      .locator('input[type="file"]')
+      .getByLabel("기기에서 본문에 추가")
       .setInputFiles(files("editor", 1));
     const previewImages = page.locator(".markdown-content img");
     await expectDecoded(previewImages, 1);
@@ -118,23 +118,31 @@ test("editor and asset uploads resolve and decode canonical URLs after requery",
     api.setMissingImage();
 
     await page.goto("/manage/assets");
-    await page.getByRole("button", { name: "업로드", exact: true }).click();
-    await page.locator('input[type="file"]').setInputFiles(files("asset", 5));
-    await page
-      .locator("#asset-upload-panel")
-      .getByRole("button", { name: "업로드", exact: true })
-      .click();
+    const uploadToggle = page.getByRole("button", {
+      name: "업로드",
+      exact: true,
+    });
+    const uploadPanelId = await uploadToggle.getAttribute("aria-controls");
+    expect(uploadPanelId).toBeTruthy();
+    await uploadToggle.click();
+    const uploadPanel = page.locator(`[id="${uploadPanelId}"]`);
+    const uploadInput = uploadPanel.locator('input[type="file"]');
+    const submitUpload = uploadPanel.getByRole("button", {
+      name: "업로드",
+      exact: true,
+    });
+    await uploadInput.setInputFiles(files("asset", 5));
+    await submitUpload.click();
     await expect.poll(() => api.assets.length).toBe(6);
     expect(api.calls.map((batch) => batch.length)).toEqual([1, 5]);
     expect(api.metadata[1]).toHaveLength(5);
     await expectDecoded(page.locator(`img[src^="${imageBase}/uploads/"]`), 6);
     api.failUpload();
-    await page.locator('input[type="file"]').setInputFiles(files("failed", 1));
-    await page
-      .locator("#asset-upload-panel")
-      .getByRole("button", { name: "업로드", exact: true })
-      .click();
-    await expect(page.getByText("Test upload failed")).toBeVisible();
+    await uploadInput.setInputFiles(files("failed", 1));
+    await submitUpload.click();
+    await expect(
+      uploadPanel.getByText("Test upload failed", { exact: true }),
+    ).toBeVisible();
     expect(api.calls.map((batch) => batch.length)).toEqual([1, 5, 1]);
     expect(api.assets).toHaveLength(6);
     expect(api.failedImageGets).not.toContain("/uploads/failed-0.png");

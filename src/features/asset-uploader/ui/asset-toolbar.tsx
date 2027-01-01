@@ -7,6 +7,7 @@ interface AssetToolbarProps {
   categoryFilterId: number | null;
   categories: AssetCategory[];
   isUploadPanelOpen: boolean;
+  uploadPanelId: string;
   uploadQueueCount: number;
   isUploadPanelPinned: boolean;
   onToggleUploadPanel: () => void;
@@ -20,6 +21,7 @@ export function AssetToolbar({
   categoryFilterId,
   categories,
   isUploadPanelOpen,
+  uploadPanelId,
   uploadQueueCount,
   isUploadPanelPinned,
   onToggleUploadPanel,
@@ -28,14 +30,14 @@ export function AssetToolbar({
   onResetFilters,
 }: AssetToolbarProps) {
   return (
-    <section className="border-b border-border-4 pb-6">
+    <section className="border-b border-border-4 pb-4">
       <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_14rem_auto]">
         <div className="flex min-w-0 gap-2">
           <button
             type="button"
             onClick={onToggleUploadPanel}
             aria-pressed={isUploadPanelOpen}
-            aria-controls="asset-upload-panel"
+            aria-controls={uploadPanelId}
             disabled={isUploadPanelPinned}
             className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-border-3 px-3 text-sm font-medium text-text-2 transition-colors hover:border-border-2 hover:text-text-1 disabled:cursor-not-allowed disabled:opacity-60 data-[active=true]:border-primary-1 data-[active=true]:bg-primary-1 data-[active=true]:text-white"
             data-active={isUploadPanelOpen ? "true" : "false"}
@@ -52,6 +54,7 @@ export function AssetToolbar({
           </button>
           <input
             type="search"
+            aria-label="별명 또는 파일명 검색"
             value={search}
             onChange={(event) => onSearchChange(event.target.value)}
             placeholder="별명 또는 파일명 검색"
