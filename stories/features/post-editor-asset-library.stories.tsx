@@ -90,5 +90,6 @@ export const SharedManagement: Story = {
 
 export const Mobile: Story = {
   globals: { viewport: { value: "mobile", isRotated: false } },
+  parameters: { msw: { handlers: galleryHandlers({ assetCount: 216 }) } },
   play: openGallery,
 };

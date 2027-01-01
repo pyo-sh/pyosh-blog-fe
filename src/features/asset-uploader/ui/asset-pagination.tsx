@@ -38,7 +38,7 @@ export function AssetPagination({
     <>
       <nav
         aria-label="관리자 에셋 페이지네이션"
-        className="flex items-center justify-center gap-0.5"
+        className="flex flex-wrap items-center justify-center gap-0.5"
       >
         <button
           type="button"

@@ -285,6 +285,26 @@ test("long press and Shift-click select a range, then a bulk category change ref
   await expect(dialog.getByText("총 3개", { exact: true })).toBeVisible();
 });
 
+test("closing the gallery clears bulk selection before reopening", async ({
+  page,
+}) => {
+  await story(page, "browse");
+  const dialog = gallery(page);
+  const asset = card(dialog, "gallery-01.png");
+  await button(dialog, "선택").click();
+  await asset.click();
+  await expect(asset).toHaveAttribute("aria-pressed", "true");
+  await button(dialog, "닫기").click();
+  await expect(dialog).toHaveCount(0);
+
+  await button(page, "이미지 삽입").click();
+  await expect(button(dialog, "선택")).toBeEnabled();
+  await expect(dialog.getByLabel("기기에서 본문에 추가")).toBeEnabled();
+  await expect(asset).not.toHaveAttribute("aria-pressed", "true");
+  await asset.click();
+  await expect(button(dialog, "본문에 삽입")).toBeEnabled();
+});
+
 test("mobile gallery puts details below the grid and keeps the insert action in view", async ({
   page,
 }) => {
@@ -328,4 +348,23 @@ test("mobile gallery puts details below the grid and keeps the insert action in 
   await expect(lastAsset).toBeInViewport();
   await expect(lastAsset).toHaveAttribute("aria-pressed", "true");
   await expect(dialog.getByText("선택됨 2개", { exact: true })).toBeVisible();
+
+  await button(dialog, "완료").click();
+  await page.setViewportSize({ width: 375, height: 812 });
+  const pagination = dialog.getByRole("navigation", {
+    name: "관리자 에셋 페이지네이션",
+  });
+  const jumpForward = button(pagination, "5 pages forward");
+  await jumpForward.click();
+  await expect(button(pagination, "Page 6")).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await expect(pagination.getByText("…", { exact: true })).toHaveCount(2);
+  await expect(jumpForward).toBeInViewport({ ratio: 1 });
+  await jumpForward.click();
+  await expect(button(pagination, "Page 11")).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
 });

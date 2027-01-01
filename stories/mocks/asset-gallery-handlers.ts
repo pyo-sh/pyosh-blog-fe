@@ -32,19 +32,21 @@ const notFound = () => new HttpResponse(null, { status: 404 });
 
 export function createAssetGalleryHandlers({
   mode = "default",
+  assetCount = 24,
 }: {
   mode?: "default" | "empty" | "error" | "fail-once";
+  assetCount?: number;
 } = {}) {
   let categories = [...initialCategories];
   let nextCategoryId = 6;
-  let nextAssetId = 25;
+  let nextAssetId = assetCount + 1;
   let failOnce = mode === "fail-once";
   let holdTemporaryUpload = false;
   let releaseTemporaryUpload: (() => void) | undefined;
   let assets: Asset[] =
     mode === "empty"
       ? []
-      : Array.from({ length: 24 }, (_, index) => {
+      : Array.from({ length: assetCount }, (_, index) => {
           const sequence = String(index + 1).padStart(2, "0");
 
           return {

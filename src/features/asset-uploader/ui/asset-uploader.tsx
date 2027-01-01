@@ -667,6 +667,12 @@ export function AssetUploader({
     setDetailDeleteIndex(null);
   }
 
+  function closeEditorGallery() {
+    exitSelectionMode();
+    setBulkCategoryId(null);
+    editor?.onClose();
+  }
+
   function handleEditorClose() {
     if (activePanel === "delete") {
       cancelDelete();
@@ -676,7 +682,7 @@ export function AssetUploader({
       exitSelectionMode();
       galleryHeading.current?.focus();
     } else {
-      editor?.onClose();
+      closeEditorGallery();
     }
   }
 
@@ -939,7 +945,7 @@ export function AssetUploader({
             </label>
             <button
               type="button"
-              onClick={editor.onClose}
+              onClick={closeEditorGallery}
               className="rounded-xl px-3 py-2 text-sm text-text-2 hover:bg-background-2"
             >
               닫기
@@ -968,7 +974,7 @@ export function AssetUploader({
         <footer className="relative z-10 shrink-0 border-t border-border-3 px-4 py-3 sm:px-6">
           {bulkActions}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>{pagination}</div>
+            <div className="min-w-0 max-w-full">{pagination}</div>
             <button
               type="button"
               disabled={
