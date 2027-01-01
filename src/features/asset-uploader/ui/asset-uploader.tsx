@@ -901,7 +901,7 @@ export function AssetUploader({
     >
       <div
         className={cn(
-          "h-full min-h-0 flex-col",
+          "h-full min-h-0 flex-col [@media(max-height:560px)]:overflow-y-auto [@media(max-height:560px)]:overscroll-contain",
           activePanel ? "hidden" : "flex",
         )}
       >
@@ -939,7 +939,7 @@ export function AssetUploader({
           </div>
         </header>
         <div className="relative z-10 px-4 pt-4 sm:px-6">{toolbar}</div>
-        <div className="isolate flex min-h-0 flex-1 flex-col gap-4 overflow-auto overscroll-contain px-4 py-4 sm:px-6">
+        <div className="isolate flex min-h-0 flex-1 flex-col gap-4 overflow-auto overscroll-contain px-4 py-4 sm:px-6 [@media(max-height:560px)]:flex-none [@media(max-height:560px)]:overflow-visible">
           {uploadPanel}
           <div
             className={cn(

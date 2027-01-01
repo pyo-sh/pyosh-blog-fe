@@ -50,6 +50,9 @@ async function confirmDeletion(page: Page, dialog: Locator) {
     page.getByRole("heading", { name: "이 에셋을 삭제할까요?" }),
   ).toBeVisible();
   await expect.poll(() => bodyLock(page)).toBe("hidden");
+  const confirmation = page.getByRole("dialog", { name: "에셋 삭제 확인" });
+  await page.keyboard.press("Shift+Tab");
+  await expect(button(confirmation, "삭제")).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(
     page.getByRole("heading", { name: "이 에셋을 삭제할까요?" }),
@@ -296,4 +299,14 @@ test("mobile gallery puts details below the grid and keeps the insert action in 
   await expect(detail.getByRole("textbox", { name: "별명" })).toHaveValue(
     "아침 바다 01",
   );
+
+  await button(detail, "에셋 상세 닫기").click();
+  await page.setViewportSize({ width: 667, height: 320 });
+  await button(dialog, "선택").click();
+  await asset.click();
+  const lastAsset = card(dialog, "gallery-18.png");
+  await lastAsset.click();
+  await expect(lastAsset).toBeInViewport();
+  await expect(lastAsset).toHaveAttribute("aria-pressed", "true");
+  await expect(dialog.getByText("선택됨 2개", { exact: true })).toBeVisible();
 });

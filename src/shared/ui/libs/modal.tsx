@@ -101,16 +101,20 @@ const Modal: React.FC<ModalProps> = ({
 
       const firstElement = focusableElements[0];
       const lastElement = focusableElements[focusableElements.length - 1];
+      const activeElement = document.activeElement;
+      const boundary = e.shiftKey ? firstElement : lastElement;
+      const direction = e.shiftKey
+        ? Node.DOCUMENT_POSITION_FOLLOWING
+        : Node.DOCUMENT_POSITION_PRECEDING;
 
-      if (!dialog.contains(document.activeElement)) {
+      if (
+        !activeElement ||
+        !dialog.contains(activeElement) ||
+        activeElement === boundary ||
+        (activeElement.compareDocumentPosition(boundary) & direction) !== 0
+      ) {
         e.preventDefault();
         (e.shiftKey ? lastElement : firstElement).focus();
-      } else if (e.shiftKey && document.activeElement === firstElement) {
-        e.preventDefault();
-        lastElement.focus();
-      } else if (!e.shiftKey && document.activeElement === lastElement) {
-        e.preventDefault();
-        firstElement.focus();
       }
     };
 
