@@ -33,9 +33,11 @@ const notFound = () => new HttpResponse(null, { status: 404 });
 export function createAssetGalleryHandlers({
   mode = "default",
   assetCount = 24,
+  searchDelayMs = 0,
 }: {
   mode?: "default" | "empty" | "error" | "fail-once";
   assetCount?: number;
+  searchDelayMs?: number;
 } = {}) {
   let categories = [...initialCategories];
   let nextCategoryId = 6;
@@ -70,7 +72,7 @@ export function createAssetGalleryHandlers({
   }
 
   return [
-    http.get("*/assets", ({ request }) => {
+    http.get("*/assets", async ({ request }) => {
       if (mode === "error" || failOnce) {
         failOnce = false;
 
@@ -85,6 +87,7 @@ export function createAssetGalleryHandlers({
       const limit = Number(params.get("limit") ?? 18);
       const categoryId = Number(params.get("categoryId"));
       const search = (params.get("q") ?? "").toLowerCase();
+      if (search && searchDelayMs > 0) await delay(searchDelayMs);
       const matching = assets.filter(
         (asset) =>
           (!categoryId || asset.category.id === categoryId) &&

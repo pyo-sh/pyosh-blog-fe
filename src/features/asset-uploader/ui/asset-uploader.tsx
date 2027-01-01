@@ -268,6 +268,20 @@ export function AssetUploader({
 
       setSelectedIds((current) => current.filter((id) => !deletedSet.has(id)));
       setLastSelectedIndex(null);
+      const listQueries = { queryKey: adminAssetKeys.lists() };
+      await queryClient.cancelQueries(listQueries);
+      queryClient.removeQueries({ ...listQueries, type: "inactive" });
+      queryClient.setQueriesData<Awaited<ReturnType<typeof fetchAssets>>>(
+        { ...listQueries, type: "active" },
+        (result) => {
+          if (!result?.data.some(({ id }) => deletedSet.has(id))) return result;
+
+          return {
+            ...result,
+            data: result.data.filter(({ id }) => !deletedSet.has(id)),
+          };
+        },
+      );
       await queryClient.invalidateQueries({ queryKey: adminAssetKeys.all() });
       setDeleteTargetIds([]);
       setDetailDeleteIndex(null);

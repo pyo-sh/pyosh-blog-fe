@@ -285,6 +285,79 @@ test("long press and Shift-click select a range, then a bulk category change ref
   await expect(dialog.getByText("총 3개", { exact: true })).toBeVisible();
 });
 
+test("deleting an asset removes it from a previously cached search before refetch", async ({
+  page,
+}) => {
+  await story(page, "browse");
+  const dialog = gallery(page);
+  const filename = "gallery-01.png";
+  const asset = card(dialog, filename);
+  await search(dialog).fill(filename);
+  await expect(dialog.getByText("총 1개", { exact: true })).toBeVisible();
+  await expect(asset).toBeVisible();
+  await button(dialog, "필터 초기화").click();
+  await expect(card(dialog, "gallery-02.png")).toBeVisible();
+
+  await asset.click();
+  const detail = dialog.getByRole("region", { name: "에셋 상세" });
+  await button(detail, "삭제").click();
+  const confirmation = page.getByRole("dialog", { name: "에셋 삭제 확인" });
+  await button(confirmation, "삭제").click();
+  await expect(dialog).toBeVisible();
+  await expect(asset).toHaveCount(0);
+
+  await search(dialog).fill(filename);
+  await expect(
+    dialog.getByRole("region", { name: "에셋 목록을 불러오는 중" }),
+  ).toBeVisible();
+  await expect(asset).toHaveCount(0);
+  await expect(button(dialog, "본문에 삽입")).toBeDisabled();
+  await expect(
+    dialog.getByText("검색 조건에 맞는 에셋이 없습니다.", { exact: true }),
+  ).toBeVisible();
+});
+
+test("deleting a draft category restores the saved category and preserves the alias draft", async ({
+  page,
+}) => {
+  await story(page, "browse");
+  const dialog = gallery(page);
+  await button(dialog, "업로드").click();
+  await card(dialog, "gallery-01.png").click();
+  const detail = dialog.getByRole("region", { name: "에셋 상세" });
+  const alias = detail.getByRole("textbox", { name: "별명" });
+  await alias.fill("아침 바다 새 별명");
+  await category(detail, "카테고리", "보관함");
+
+  await button(dialog, "카테고리 관리").click();
+  const manager = page.getByRole("dialog", { name: "에셋 카테고리 관리" });
+  const categoryName = manager.getByRole("textbox", { name: "보관함 이름" });
+  await button(categoryName.locator(".."), "삭제").click();
+  const confirmation = page.getByRole("dialog", {
+    name: "에셋 카테고리 삭제 확인",
+  });
+  await button(confirmation, "삭제").click();
+  await expect(manager).toBeVisible();
+  await expect(categoryName).toHaveCount(0);
+  await button(manager, "카테고리 관리 닫기").click();
+
+  await expect(alias).toHaveValue("아침 바다 새 별명");
+  await expect(button(detail, "카테고리")).toHaveText("기본");
+  const saving = page.waitForRequest(
+    (request) =>
+      request.method() === "PATCH" &&
+      new URL(request.url()).pathname === "/assets/1",
+  );
+  await button(detail, "저장").click();
+  expect((await saving).postDataJSON()).toMatchObject({
+    displayName: "아침 바다 새 별명",
+    categoryId: 1,
+  });
+  await expect(tile(dialog, "gallery-01.png")).toContainText(
+    "아침 바다 새 별명",
+  );
+});
+
 test("bulk deletion clears the previous Shift-selection anchor", async ({
   page,
 }) => {

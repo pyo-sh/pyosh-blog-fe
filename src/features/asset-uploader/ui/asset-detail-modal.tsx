@@ -58,10 +58,17 @@ export function AssetDetailModal({
     currentIndex >= 0 && currentIndex < assets.length - 1
       ? assets[currentIndex + 1]
       : null;
+  const persistedAssetId = asset?.id ?? null;
+  const persistedDisplayName = asset?.displayName ?? "";
+  const persistedCategoryId = asset?.category.id ?? null;
+  const selectedCategoryId =
+    categories.find(({ id }) => id === categoryIdDraft)?.id ??
+    categories.find(({ id }) => id === persistedCategoryId)?.id ??
+    null;
   const isMetadataChanged =
     asset !== null &&
-    (displayNameDraft.trim() !== (asset.displayName ?? "") ||
-      categoryIdDraft !== asset.category.id);
+    (displayNameDraft.trim() !== persistedDisplayName ||
+      selectedCategoryId !== persistedCategoryId);
 
   useEffect(() => {
     if (!asset || embedded) {
@@ -98,9 +105,20 @@ export function AssetDetailModal({
   }, [asset, embedded, nextAsset, onSelectAsset, prevAsset]);
 
   useEffect(() => {
-    setDisplayNameDraft(asset?.displayName ?? "");
-    setCategoryIdDraft(asset?.category.id ?? null);
-  }, [asset]);
+    setDisplayNameDraft(persistedDisplayName);
+  }, [persistedAssetId, persistedDisplayName]);
+
+  useEffect(() => {
+    setCategoryIdDraft(persistedCategoryId);
+  }, [persistedAssetId, persistedCategoryId]);
+
+  useEffect(() => {
+    setCategoryIdDraft((draft) =>
+      draft !== null && !categories.some(({ id }) => id === draft)
+        ? persistedCategoryId
+        : draft,
+    );
+  }, [categories, persistedCategoryId]);
 
   if (!asset) {
     return null;
@@ -239,7 +257,9 @@ export function AssetDetailModal({
               </span>
             </div>
             <DropSelect
-              value={categoryIdDraft === null ? "" : String(categoryIdDraft)}
+              value={
+                selectedCategoryId === null ? "" : String(selectedCategoryId)
+              }
               onChange={(value) =>
                 setCategoryIdDraft(value ? Number(value) : null)
               }
@@ -260,17 +280,19 @@ export function AssetDetailModal({
           <button
             type="button"
             onClick={() => {
-              if (categoryIdDraft === null) {
+              if (selectedCategoryId === null) {
                 return;
               }
 
               onUpdateMetadata(asset, {
                 displayName: displayNameDraft.trim() || null,
-                categoryId: categoryIdDraft,
+                categoryId: selectedCategoryId,
               });
             }}
             disabled={
-              isSavingMetadata || !isMetadataChanged || categoryIdDraft === null
+              isSavingMetadata ||
+              !isMetadataChanged ||
+              selectedCategoryId === null
             }
             className="inline-flex h-9 items-center justify-center rounded-xl bg-primary-1 px-4 text-sm font-semibold text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-60"
           >

@@ -76,6 +76,7 @@ const openGallery: NonNullable<Story["play"]> = async ({
 };
 
 export const Browse: Story = {
+  parameters: { msw: { handlers: galleryHandlers({ searchDelayMs: 1000 }) } },
   play: openGallery,
 };
 
