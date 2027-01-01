@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AssetBulkActionBar } from "./asset-bulk-action-bar";
@@ -12,6 +12,7 @@ import { AssetPagination } from "./asset-pagination";
 import { AssetToolbar } from "./asset-toolbar";
 import { DeleteAssetsModal } from "./delete-assets-modal";
 import { type PendingUploadFile, UploadZone } from "./upload-zone";
+import type { EditorAssetGalleryProps } from "./editor-asset-gallery";
 import {
   adminAssetKeys,
   buildAssetMarkdown,
@@ -32,6 +33,8 @@ import {
 } from "@entities/asset";
 import { toCanonicalAssetUrl } from "@shared/lib/asset-url";
 import { getErrorMessage } from "@shared/lib/get-error-message";
+import { cn } from "@shared/lib/style-utils";
+import { Modal } from "@shared/ui/libs";
 
 const PAGE_SIZE = 18;
 const MAX_FILES = 5;
@@ -45,7 +48,20 @@ const ACCEPTED_TYPES = new Set([
 ]);
 const EMPTY_ASSETS: Asset[] = [];
 
-export function AssetUploader() {
+export function AssetUploader({
+  editor,
+}: {
+  editor?: EditorAssetGalleryProps;
+}) {
+  const uploadPanelId = useId();
+  const panelRef = useRef<HTMLDivElement>(null);
+  const previewUrls = useRef(new Set<string>());
+  const galleryTrigger = useRef<HTMLElement | null>(null);
+  const detailTrigger = useRef<HTMLElement | null>(null);
+  const galleryHeading = useRef<HTMLHeadingElement>(null);
+  const detailPanel = useRef<HTMLDivElement>(null);
+  const enabled = editor?.isOpen ?? true;
+  const embedded = Boolean(editor);
   const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
   const [categoryFilterId, setCategoryFilterId] = useState<number | null>(null);
@@ -55,6 +71,8 @@ export function AssetUploader() {
   >(null);
   const [bulkCategoryId, setBulkCategoryId] = useState<number | null>(null);
   const [isCategoryManagerOpen, setIsCategoryManagerOpen] = useState(false);
+  const [categoryToDelete, setCategoryToDelete] =
+    useState<AssetCategory | null>(null);
   const [pendingCategoryId, setPendingCategoryId] = useState<number | null>(
     null,
   );
@@ -76,10 +94,40 @@ export function AssetUploader() {
     type: "url" | "markdown";
   } | null>(null);
   const trimmedSearch = search.trim();
+  const activePanel =
+    deleteTargetIds.length > 0
+      ? "delete"
+      : categoryToDelete
+        ? "delete-category"
+        : isCategoryManagerOpen
+          ? "categories"
+          : null;
+
+  useEffect(() => {
+    if (!enabled || !embedded) return;
+    if (activePanel) {
+      panelRef.current?.focus();
+    } else if (galleryTrigger.current) {
+      const trigger = galleryTrigger.current;
+      if (trigger.isConnected) trigger.focus();
+      else galleryHeading.current?.focus();
+      galleryTrigger.current = null;
+    }
+  }, [activePanel, embedded, enabled]);
+
+  useEffect(() => {
+    const urls = previewUrls.current;
+
+    return () => {
+      urls.forEach((url) => URL.revokeObjectURL(url));
+      urls.clear();
+    };
+  }, []);
 
   const categoriesQuery = useQuery({
     queryKey: adminAssetKeys.categories(),
     queryFn: fetchAssetCategories,
+    enabled,
   });
 
   const assetsQuery = useQuery({
@@ -89,6 +137,12 @@ export function AssetUploader() {
       categoryId: categoryFilterId,
       q: trimmedSearch,
     }),
+    enabled,
+    placeholderData: (previousData, previousQuery) =>
+      previousQuery?.queryKey[3].categoryId === categoryFilterId &&
+      previousQuery?.queryKey[3].q === (trimmedSearch || undefined)
+        ? previousData
+        : undefined,
     queryFn: () =>
       fetchAssets({
         page,
@@ -126,7 +180,9 @@ export function AssetUploader() {
     },
   });
 
-  const assets = assetsQuery.data?.data ?? EMPTY_ASSETS;
+  const assets = assetsQuery.isPlaceholderData
+    ? EMPTY_ASSETS
+    : (assetsQuery.data?.data ?? EMPTY_ASSETS);
   const meta = assetsQuery.data?.meta;
   const categories = categoriesQuery.data ?? [];
   const fallbackDefaultCategory =
@@ -134,16 +190,21 @@ export function AssetUploader() {
   const selectedUploadCategoryId =
     defaultUploadCategoryId ?? fallbackDefaultCategory?.id ?? null;
   const shouldShowUploadPanel =
-    isUploadPanelOpen || pendingFiles.length > 0 || uploadMutation.isPending;
+    isUploadPanelOpen ||
+    (!embedded && (pendingFiles.length > 0 || uploadMutation.isPending));
   const isUploadPanelPinned =
-    pendingFiles.length > 0 || uploadMutation.isPending;
+    !embedded && (pendingFiles.length > 0 || uploadMutation.isPending);
 
   const uploadZone = (
     <UploadZone
       files={pendingFiles}
       isUploading={uploadMutation.isPending}
       uploadProgress={uploadProgress}
-      errorMessage={null}
+      errorMessage={
+        uploadMutation.isError
+          ? getErrorMessage(uploadMutation.error, "에셋 업로드에 실패했습니다.")
+          : null
+      }
       categories={categories}
       defaultCategoryId={selectedUploadCategoryId}
       isDefaultCategoryDisabled={
@@ -151,7 +212,10 @@ export function AssetUploader() {
       }
       onFilesAdded={addFiles}
       onDefaultCategoryChange={setDefaultUploadCategoryId}
-      onOpenCategoryManager={() => setIsCategoryManagerOpen(true)}
+      onOpenCategoryManager={() => {
+        rememberGalleryTrigger();
+        setIsCategoryManagerOpen(true);
+      }}
       onUpdateFileMetadata={updatePendingFileMetadata}
       onRemoveFile={removePendingFile}
       onClear={clearPendingFiles}
@@ -201,11 +265,10 @@ export function AssetUploader() {
         setDetailAssetId(nextAsset?.id ?? null);
       }
 
+      setSelectedIds((current) => current.filter((id) => !deletedSet.has(id)));
+      await queryClient.invalidateQueries({ queryKey: adminAssetKeys.all() });
       setDeleteTargetIds([]);
       setDetailDeleteIndex(null);
-      setSelectedIds((current) => current.filter((id) => !deletedSet.has(id)));
-
-      await queryClient.invalidateQueries({ queryKey: adminAssetKeys.all() });
     },
     onError: (error) => {
       toast.error(getErrorMessage(error, "에셋 삭제에 실패했습니다."));
@@ -286,12 +349,25 @@ export function AssetUploader() {
     onMutate: (id) => {
       setPendingCategoryId(id);
     },
-    onSuccess: async () => {
+    onSuccess: async (_, id) => {
       toast.success(
         "에셋 카테고리를 삭제했습니다. 연결된 에셋은 미분류로 이동했습니다.",
       );
-      setCategoryFilterId(null);
+      if (categoryFilterId === id) setCategoryFilter(null);
+      if (defaultUploadCategoryId === id) setDefaultUploadCategoryId(null);
+      const uncategorizedId = findAssetCategoryByKey(
+        categories,
+        "uncategorized",
+      )?.id;
+      setPendingFiles((current) =>
+        current.map((file) =>
+          file.categoryId === id
+            ? { ...file, categoryId: uncategorizedId ?? null }
+            : file,
+        ),
+      );
       await queryClient.invalidateQueries({ queryKey: adminAssetKeys.all() });
+      setCategoryToDelete(null);
     },
     onError: (error) => {
       toast.error(getErrorMessage(error, "카테고리 삭제에 실패했습니다."));
@@ -306,13 +382,6 @@ export function AssetUploader() {
       setPage(meta.totalPages);
     }
   }, [meta, page]);
-
-  useEffect(() => {
-    setPage(1);
-    setSelectedIds([]);
-    setLastSelectedIndex(null);
-    setSelectionMode(false);
-  }, [categoryFilterId, trimmedSearch]);
 
   useEffect(() => {
     if (defaultUploadCategoryId !== null) {
@@ -354,12 +423,12 @@ export function AssetUploader() {
   }, [assets, detailAssetId]);
 
   useEffect(() => {
-    if (!selectionMode) {
+    if (!selectionMode || embedded || activePanel) {
       return;
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.defaultPrevented) {
         event.preventDefault();
         exitSelectionMode();
       }
@@ -370,7 +439,7 @@ export function AssetUploader() {
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [selectionMode]);
+  }, [activePanel, embedded, selectionMode]);
 
   useEffect(() => {
     if (!copiedState) {
@@ -385,15 +454,9 @@ export function AssetUploader() {
   }, [copiedState]);
 
   function clearPendingFiles() {
-    setPendingFiles((current) => {
-      current.forEach((item) => {
-        if (item.previewUrl) {
-          URL.revokeObjectURL(item.previewUrl);
-        }
-      });
-
-      return [];
-    });
+    previewUrls.current.forEach((url) => URL.revokeObjectURL(url));
+    previewUrls.current.clear();
+    setPendingFiles([]);
   }
 
   function addFiles(inputFiles: FileList | File[]) {
@@ -403,54 +466,52 @@ export function AssetUploader() {
       return;
     }
 
-    setPendingFiles((current) => {
-      const next = [...current];
+    const next = [...pendingFiles];
 
-      for (const file of incoming) {
-        if (next.length >= MAX_FILES) {
-          toast.error(
-            `최대 ${MAX_FILES}개까지 업로드 대기열에 담을 수 있습니다.`,
-          );
-          break;
-        }
-
-        if (!ACCEPTED_TYPES.has(file.type)) {
-          toast.error(`지원하지 않는 파일 형식입니다: ${file.name}`);
-          continue;
-        }
-
-        if (file.size > MAX_FILE_SIZE) {
-          toast.error(
-            `10MB를 초과하는 파일은 업로드할 수 없습니다: ${file.name}`,
-          );
-          continue;
-        }
-
-        const duplicate = next.some(
-          (item) =>
-            item.file.name === file.name &&
-            item.file.size === file.size &&
-            item.file.lastModified === file.lastModified,
+    for (const file of incoming) {
+      if (next.length >= MAX_FILES) {
+        toast.error(
+          `최대 ${MAX_FILES}개까지 업로드 대기열에 담을 수 있습니다.`,
         );
-
-        if (duplicate) {
-          continue;
-        }
-
-        next.push({
-          id: `${file.name}-${file.lastModified}-${file.size}`,
-          file,
-          displayName: getInitialAssetDisplayName(file.name),
-          categoryId: selectedUploadCategoryId,
-          previewUrl:
-            file.type === "image/svg+xml"
-              ? undefined
-              : URL.createObjectURL(file),
-        });
+        break;
       }
 
-      return next;
-    });
+      if (!ACCEPTED_TYPES.has(file.type)) {
+        toast.error(`지원하지 않는 파일 형식입니다: ${file.name}`);
+        continue;
+      }
+
+      if (file.size > MAX_FILE_SIZE) {
+        toast.error(
+          `10MB를 초과하는 파일은 업로드할 수 없습니다: ${file.name}`,
+        );
+        continue;
+      }
+
+      const duplicate = next.some(
+        (item) =>
+          item.file.name === file.name &&
+          item.file.size === file.size &&
+          item.file.lastModified === file.lastModified,
+      );
+
+      if (duplicate) {
+        continue;
+      }
+
+      const previewUrl =
+        file.type === "image/svg+xml" ? undefined : URL.createObjectURL(file);
+      if (previewUrl) previewUrls.current.add(previewUrl);
+      next.push({
+        id: `${file.name}-${file.lastModified}-${file.size}`,
+        file,
+        displayName: getInitialAssetDisplayName(file.name),
+        categoryId: selectedUploadCategoryId,
+        previewUrl,
+      });
+    }
+
+    setPendingFiles(next);
   }
 
   function updatePendingFileMetadata(
@@ -474,18 +535,16 @@ export function AssetUploader() {
   }
 
   function removePendingFile(id: string) {
-    setPendingFiles((current) =>
-      current.filter((item) => {
-        if (item.id === id && item.previewUrl) {
-          URL.revokeObjectURL(item.previewUrl);
-        }
-
-        return item.id !== id;
-      }),
-    );
+    const url = pendingFiles.find((item) => item.id === id)?.previewUrl;
+    if (url) {
+      URL.revokeObjectURL(url);
+      previewUrls.current.delete(url);
+    }
+    setPendingFiles((current) => current.filter((item) => item.id !== id));
   }
 
   function enterSelectionMode() {
+    setDetailAssetId(null);
     setSelectionMode(true);
   }
 
@@ -553,12 +612,19 @@ export function AssetUploader() {
       return;
     }
 
+    rememberGalleryTrigger();
     setDeleteTargetIds(ids);
   }
 
   function requestDeleteFromDetail(asset: Asset) {
     setDetailDeleteIndex(assets.findIndex((item) => item.id === asset.id));
-    setDeleteTargetIds([asset.id]);
+    requestDelete([asset.id]);
+  }
+
+  function rememberGalleryTrigger() {
+    if (embedded && document.activeElement instanceof HTMLElement) {
+      galleryTrigger.current = document.activeElement;
+    }
   }
 
   function handlePageChange(nextPage: number) {
@@ -566,6 +632,16 @@ export function AssetUploader() {
     setSelectedIds([]);
     setLastSelectedIndex(null);
     setSelectionMode(false);
+  }
+
+  function setGallerySearch(value: string) {
+    setSearch(value);
+    if (value.trim() !== trimmedSearch) handlePageChange(1);
+  }
+
+  function setCategoryFilter(id: number | null) {
+    setCategoryFilterId(id);
+    if (id !== categoryFilterId) handlePageChange(1);
   }
 
   function handleRenameCategory(category: AssetCategory, name: string) {
@@ -577,166 +653,338 @@ export function AssetUploader() {
     updateCategoryMutation.mutate({ id: category.id, name: trimmed });
   }
 
-  function handleDeleteCategory(category: AssetCategory) {
-    if (category.isProtected) {
-      return;
+  function closeCategoryManager() {
+    if (deleteCategoryMutation.isPending) return;
+    if (categoryToDelete) {
+      setCategoryToDelete(null);
+    } else {
+      setIsCategoryManagerOpen(false);
     }
+  }
 
-    deleteCategoryMutation.mutate(category.id);
+  function cancelDelete() {
+    if (deleteMutation.isPending) return;
+    setDeleteTargetIds([]);
+    setDetailDeleteIndex(null);
+  }
+
+  function handleEditorClose() {
+    if (activePanel === "delete") {
+      cancelDelete();
+    } else if (activePanel) {
+      closeCategoryManager();
+    } else if (selectionMode) {
+      exitSelectionMode();
+      galleryHeading.current?.focus();
+    } else {
+      editor?.onClose();
+    }
+  }
+
+  function openDetail(id: number) {
+    if (embedded && document.activeElement instanceof HTMLElement) {
+      detailTrigger.current = document.activeElement;
+    }
+    setDetailAssetId(id);
+    if (embedded && detailAssetId === null) {
+      requestAnimationFrame(() => detailPanel.current?.focus());
+    }
+  }
+
+  function closeDetail() {
+    setDetailAssetId(null);
+    if (embedded) {
+      (detailTrigger.current?.isConnected
+        ? detailTrigger.current
+        : galleryHeading.current
+      )?.focus();
+      detailTrigger.current = null;
+    }
+  }
+
+  const detailAsset = assets.find((asset) => asset.id === detailAssetId);
+  const isLoading = assetsQuery.isPending || assetsQuery.isPlaceholderData;
+
+  const toolbar = (
+    <AssetToolbar
+      search={search}
+      categoryFilterId={categoryFilterId}
+      categories={categories}
+      isUploadPanelOpen={shouldShowUploadPanel}
+      uploadPanelId={uploadPanelId}
+      uploadQueueCount={pendingFiles.length}
+      isUploadPanelPinned={isUploadPanelPinned}
+      onToggleUploadPanel={() => setIsUploadPanelOpen((current) => !current)}
+      onSearchChange={setGallerySearch}
+      onCategoryFilterChange={setCategoryFilter}
+      onResetFilters={() => {
+        setGallerySearch("");
+        setCategoryFilter(null);
+      }}
+    />
+  );
+
+  const uploadPanel = (
+    <div id={uploadPanelId} hidden={!shouldShowUploadPanel}>
+      {shouldShowUploadPanel ? uploadZone : null}
+    </div>
+  );
+
+  const grid = isLoading ? (
+    <AssetGridSkeleton />
+  ) : assetsQuery.isError ? (
+    <section className="rounded-[1.75rem] border border-negative-1/20 bg-negative-1/10 px-6 py-10 text-center">
+      <p className="text-sm text-negative-1" role="alert">
+        {getErrorMessage(assetsQuery.error, "에셋 목록을 불러오지 못했습니다.")}
+      </p>
+      <button
+        type="button"
+        onClick={() => void assetsQuery.refetch()}
+        className="mt-4 rounded-xl border border-negative-1/20 px-4 py-2 text-sm font-medium text-negative-1 hover:bg-negative-1/10"
+      >
+        다시 시도
+      </button>
+    </section>
+  ) : (
+    <AssetGrid
+      assets={assets}
+      totalCount={meta?.total ?? assets.length}
+      hasFilters={Boolean(trimmedSearch || categoryFilterId !== null)}
+      detailAssetId={embedded ? detailAssetId : null}
+      selectionMode={selectionMode}
+      selectedIds={selectedIds}
+      deletingIds={
+        deleteMutation.isPending ? (deleteMutation.variables ?? []) : []
+      }
+      copiedAssetId={copiedState?.type === "url" ? copiedState.id : null}
+      isPending={deleteMutation.isPending}
+      onEnterSelectionMode={enterSelectionMode}
+      onToggleSelect={toggleSelect}
+      onCopyUrl={(asset) => void handleCopy(asset, "url")}
+      onOpenDetail={openDetail}
+    />
+  );
+
+  const bulkActions = selectionMode ? (
+    <AssetBulkActionBar
+      embedded={embedded}
+      selectedCount={selectedIds.length}
+      categories={categories}
+      bulkCategoryId={bulkCategoryId}
+      isApplyingCategory={bulkCategoryMutation.isPending}
+      isDeleting={deleteMutation.isPending}
+      isPageFullySelected={
+        assets.length > 0 &&
+        assets.every((asset) => selectedIds.includes(asset.id))
+      }
+      onBulkCategoryChange={setBulkCategoryId}
+      onApplyCategory={() => {
+        if (bulkCategoryId === null) return;
+        bulkCategoryMutation.mutate({
+          ids: selectedIds,
+          categoryId: bulkCategoryId,
+        });
+      }}
+      onToggleSelectAll={() =>
+        selectAll(!assets.every((asset) => selectedIds.includes(asset.id)))
+      }
+      onRequestDelete={() => requestDelete(selectedIds)}
+      onDone={exitSelectionMode}
+    />
+  ) : null;
+
+  const pagination =
+    meta && meta.totalPages > 0 ? (
+      <AssetPagination
+        page={page}
+        totalPages={meta.totalPages}
+        isFetching={assetsQuery.isFetching}
+        onPageChange={handlePageChange}
+      />
+    ) : null;
+
+  const detail = (
+    <AssetDetailModal
+      embedded={embedded}
+      assets={assets}
+      categories={categories}
+      assetId={deleteTargetIds.length > 0 && !embedded ? null : detailAssetId}
+      copiedType={copiedState?.id === detailAssetId ? copiedState.type : null}
+      isSavingMetadata={updateAssetMutation.isPending}
+      onClose={closeDetail}
+      onCopy={(asset, type) => void handleCopy(asset, type)}
+      onUpdateMetadata={(asset, metadata) =>
+        updateAssetMutation.mutate({
+          assetId: asset.id,
+          displayName: metadata.displayName,
+          categoryId: metadata.categoryId,
+        })
+      }
+      onRequestDelete={requestDeleteFromDetail}
+      onSelectAsset={setDetailAssetId}
+    />
+  );
+
+  const deleteDialog = (
+    <DeleteAssetsModal
+      embedded={embedded}
+      ids={deleteTargetIds}
+      isDeleting={deleteMutation.isPending}
+      onCancel={cancelDelete}
+      onConfirm={() => deleteMutation.mutate(deleteTargetIds)}
+    />
+  );
+
+  const categoryManager = (
+    <AssetCategoryManagerModal
+      embedded={embedded}
+      isOpen={isCategoryManagerOpen}
+      categoryToDelete={categoryToDelete}
+      categories={categories}
+      pendingCategoryId={pendingCategoryId}
+      isMutating={
+        createCategoryMutation.isPending ||
+        updateCategoryMutation.isPending ||
+        deleteCategoryMutation.isPending
+      }
+      onClose={closeCategoryManager}
+      onCreate={(name) => createCategoryMutation.mutate(name)}
+      onRename={handleRenameCategory}
+      onRequestDelete={(category) => {
+        if (!category.isProtected) setCategoryToDelete(category);
+      }}
+      onConfirmDelete={() => {
+        if (categoryToDelete)
+          deleteCategoryMutation.mutate(categoryToDelete.id);
+      }}
+    />
+  );
+
+  if (!editor) {
+    return (
+      <div className="space-y-6">
+        {toolbar}
+        {uploadPanel}
+        {grid}
+        {bulkActions}
+        {pagination}
+        {deleteDialog}
+        {detail}
+        {categoryManager}
+      </div>
+    );
   }
 
   return (
-    <div className="space-y-6">
-      {assetsQuery.isPending ? <AssetGridSkeleton /> : null}
-
-      {!assetsQuery.isPending && assetsQuery.isError ? (
-        <section className="rounded-[1.75rem] border border-negative-1/20 bg-negative-1/10 px-6 py-10 text-center">
-          <p className="text-sm text-negative-1">
-            {getErrorMessage(
-              assetsQuery.error,
-              "에셋 목록을 불러오지 못했습니다.",
-            )}
-          </p>
-          <button
-            type="button"
-            onClick={() => void assetsQuery.refetch()}
-            className="mt-4 inline-flex rounded-xl border border-negative-1/20 px-4 py-2 text-sm font-medium text-negative-1 transition-colors hover:bg-negative-1/10"
+    <Modal
+      isOpen={editor.isOpen}
+      onClose={handleEditorClose}
+      onRestoreFocus={editor.onRestoreFocus}
+      withBackground
+      aria-label={
+        activePanel === "delete"
+          ? deleteTargetIds.length === 1
+            ? "에셋 삭제 확인"
+            : "에셋 일괄 삭제 확인"
+          : activePanel === "delete-category"
+            ? "에셋 카테고리 삭제 확인"
+            : activePanel === "categories"
+              ? "에셋 카테고리 관리"
+              : "이미지 삽입"
+      }
+      className={cn(
+        "max-h-[94dvh] min-w-0 overflow-hidden rounded-2xl bg-background-1 text-left",
+        activePanel
+          ? "w-[min(94vw,38rem)]"
+          : "h-[min(94dvh,56rem)] w-[min(96vw,78rem)]",
+      )}
+    >
+      <div
+        className={cn(
+          "h-full min-h-0 flex-col",
+          activePanel ? "hidden" : "flex",
+        )}
+      >
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border-3 px-4 py-3 sm:px-6">
+          <h2
+            ref={galleryHeading}
+            tabIndex={-1}
+            className="text-lg font-semibold"
           >
-            다시 시도
-          </button>
-        </section>
-      ) : null}
-
-      {!assetsQuery.isPending && !assetsQuery.isError ? (
-        <>
-          <AssetToolbar
-            search={search}
-            categoryFilterId={categoryFilterId}
-            categories={categories}
-            isUploadPanelOpen={shouldShowUploadPanel}
-            uploadQueueCount={pendingFiles.length}
-            isUploadPanelPinned={isUploadPanelPinned}
-            onToggleUploadPanel={() =>
-              setIsUploadPanelOpen((current) => !current)
-            }
-            onSearchChange={setSearch}
-            onCategoryFilterChange={setCategoryFilterId}
-            onResetFilters={() => {
-              setSearch("");
-              setCategoryFilterId(null);
-            }}
-          />
-
-          {shouldShowUploadPanel ? (
-            <div id="asset-upload-panel">{uploadZone}</div>
-          ) : null}
-
-          <AssetGrid
-            assets={assets}
-            totalCount={meta?.total ?? assets.length}
-            selectionMode={selectionMode}
-            selectedIds={selectedIds}
-            deletingIds={
-              deleteMutation.isPending ? (deleteMutation.variables ?? []) : []
-            }
-            copiedAssetId={copiedState?.type === "url" ? copiedState.id : null}
-            isPending={deleteMutation.isPending}
-            onEnterSelectionMode={enterSelectionMode}
-            onToggleSelect={toggleSelect}
-            onCopyUrl={(asset) => void handleCopy(asset, "url")}
-            onOpenDetail={setDetailAssetId}
-          />
-          <div className="flex flex-col gap-4">
-            {selectionMode ? (
-              <AssetBulkActionBar
-                selectedCount={selectedIds.length}
-                categories={categories}
-                bulkCategoryId={bulkCategoryId}
-                isApplyingCategory={bulkCategoryMutation.isPending}
-                isDeleting={deleteMutation.isPending}
-                isPageFullySelected={
-                  assets.length > 0 &&
-                  assets.every((asset) => selectedIds.includes(asset.id))
-                }
-                onBulkCategoryChange={setBulkCategoryId}
-                onApplyCategory={() => {
-                  if (bulkCategoryId === null) {
-                    toast.error("변경할 카테고리를 선택하세요.");
-
-                    return;
-                  }
-
-                  bulkCategoryMutation.mutate({
-                    ids: selectedIds,
-                    categoryId: bulkCategoryId,
-                  });
+            이미지 삽입
+          </h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="cursor-pointer rounded-xl border border-border-3 px-3 py-2 text-sm font-medium focus-within:ring-2 focus-within:ring-primary-1">
+              기기에서 본문에 추가
+              <input
+                type="file"
+                accept={Array.from(ACCEPTED_TYPES).join(",")}
+                multiple
+                className="sr-only"
+                disabled={selectionMode}
+                onChange={(event) => {
+                  const files = event.currentTarget.files;
+                  if (files?.length) editor.onSelectLocalFiles(files);
+                  event.currentTarget.value = "";
                 }}
-                onToggleSelectAll={() =>
-                  selectAll(
-                    !assets.every((asset) => selectedIds.includes(asset.id)),
-                  )
-                }
-                onRequestDelete={() => requestDelete(selectedIds)}
-                onDone={exitSelectionMode}
               />
-            ) : null}
-            {meta ? (
-              <AssetPagination
-                page={page}
-                totalPages={meta.totalPages}
-                isFetching={assetsQuery.isFetching && !assetsQuery.isPending}
-                onPageChange={handlePageChange}
-              />
+            </label>
+            <button
+              type="button"
+              onClick={editor.onClose}
+              className="rounded-xl px-3 py-2 text-sm text-text-2 hover:bg-background-2"
+            >
+              닫기
+            </button>
+          </div>
+        </header>
+        <div className="relative z-10 px-4 pt-4 sm:px-6">{toolbar}</div>
+        <div className="isolate flex min-h-0 flex-1 flex-col gap-4 overflow-auto overscroll-contain px-4 py-4 sm:px-6">
+          {uploadPanel}
+          <div
+            className={cn(
+              "grid min-w-0 shrink-0 gap-4",
+              detailAsset && "lg:grid-cols-[minmax(0,1fr)_minmax(19rem,27rem)]",
+            )}
+          >
+            <div className="min-w-0" aria-busy={isLoading}>
+              {grid}
+            </div>
+            {detailAsset ? (
+              <div ref={detailPanel} tabIndex={-1} className="min-w-0">
+                {detail}
+              </div>
             ) : null}
           </div>
-        </>
+        </div>
+        <footer className="relative z-10 shrink-0 border-t border-border-3 px-4 py-3 sm:px-6">
+          {bulkActions}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>{pagination}</div>
+            <button
+              type="button"
+              disabled={
+                selectionMode || !detailAsset || updateAssetMutation.isPending
+              }
+              onClick={() => {
+                if (detailAsset) editor.onInsertAsset(detailAsset);
+              }}
+              className="ml-auto rounded-xl bg-primary-1 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              본문에 삽입
+            </button>
+          </div>
+        </footer>
+      </div>
+      {activePanel ? (
+        <div
+          ref={panelRef}
+          tabIndex={-1}
+          className="max-h-[90dvh] overflow-y-auto overscroll-contain"
+        >
+          {activePanel === "delete" ? deleteDialog : categoryManager}
+        </div>
       ) : null}
-
-      <DeleteAssetsModal
-        ids={deleteTargetIds}
-        isDeleting={deleteMutation.isPending}
-        onCancel={() => {
-          if (!deleteMutation.isPending) {
-            setDeleteTargetIds([]);
-            setDetailDeleteIndex(null);
-          }
-        }}
-        onConfirm={() => deleteMutation.mutate(deleteTargetIds)}
-      />
-
-      <AssetDetailModal
-        assets={assets}
-        categories={categories}
-        assetId={deleteTargetIds.length > 0 ? null : detailAssetId}
-        copiedType={copiedState?.id === detailAssetId ? copiedState.type : null}
-        isSavingMetadata={updateAssetMutation.isPending}
-        onClose={() => setDetailAssetId(null)}
-        onCopy={(asset, type) => void handleCopy(asset, type)}
-        onUpdateMetadata={(asset, metadata) =>
-          updateAssetMutation.mutate({
-            assetId: asset.id,
-            displayName: metadata.displayName,
-            categoryId: metadata.categoryId,
-          })
-        }
-        onRequestDelete={requestDeleteFromDetail}
-        onSelectAsset={setDetailAssetId}
-      />
-
-      <AssetCategoryManagerModal
-        isOpen={isCategoryManagerOpen}
-        categories={categories}
-        pendingCategoryId={pendingCategoryId}
-        isMutating={
-          createCategoryMutation.isPending ||
-          updateCategoryMutation.isPending ||
-          deleteCategoryMutation.isPending
-        }
-        onClose={() => setIsCategoryManagerOpen(false)}
-        onCreate={(name) => createCategoryMutation.mutate(name)}
-        onRename={handleRenameCategory}
-        onDelete={handleDeleteCategory}
-      />
-    </div>
+    </Modal>
   );
 }

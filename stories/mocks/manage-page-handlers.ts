@@ -3,7 +3,7 @@ import {
   mockAdminCommentsResponse,
   mockAdminCommentThreadResponses,
 } from "./data/admin-comments";
-import { mockAssets } from "./data/assets";
+import { createAssetGalleryHandlers } from "./asset-gallery-handlers";
 import { mockCategories } from "./data/categories";
 import { mockAdminGuestbookEntries } from "./data/guestbook";
 import { mockPosts } from "./data/posts";
@@ -56,26 +56,6 @@ const adminGuestbookEmptyResponse = {
   data: [],
   meta: {
     ...adminGuestbookResponse.meta,
-    total: 0,
-    totalPages: 0,
-  },
-};
-
-const adminAssetsResponse = {
-  data: mockAssets,
-  meta: {
-    total: mockAssets.length,
-    page: 1,
-    limit: 18,
-    totalPages: 1,
-  },
-};
-
-const adminAssetsEmptyResponse = {
-  ...adminAssetsResponse,
-  data: [],
-  meta: {
-    ...adminAssetsResponse.meta,
     total: 0,
     totalPages: 0,
   },
@@ -265,25 +245,5 @@ export function createManageGuestbookHandlers(options?: {
 export function createManageAssetsHandlers(options?: {
   mode?: "default" | "empty" | "error";
 }) {
-  const mode = options?.mode ?? "default";
-
-  return [
-    ...sharedAdminHandlers(),
-    ...jsonGet("/assets", () => {
-      if (mode === "error") {
-        return new HttpResponse(null, { status: 500 });
-      }
-
-      return HttpResponse.json(
-        mode === "empty" ? adminAssetsEmptyResponse : adminAssetsResponse,
-      );
-    }),
-    ...emptyMutation("delete", "/assets/bulk"),
-    ...emptyMutation("delete", "/assets/:id"),
-    ...withBaseUrl("/assets/upload").map((url) =>
-      http.post(url, () =>
-        HttpResponse.json({ assets: mockAssets.slice(0, 1) }),
-      ),
-    ),
-  ];
+  return [...sharedAdminHandlers(), ...createAssetGalleryHandlers(options)];
 }

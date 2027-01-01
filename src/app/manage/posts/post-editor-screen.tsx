@@ -1,6 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
+import { EditorAssetGallery } from "@features/asset-uploader";
 import { PostForm, type PostFormValues } from "@features/post-editor";
 
 interface PostEditorScreenProps {
@@ -90,6 +91,7 @@ export function PostEditorScreen({
         <EditorError message={errorMessage} onRetry={onRetry} />
       ) : (
         <PostForm
+          ImageGallery={EditorAssetGallery}
           mode={mode}
           postId={postId}
           initialValues={initialValues}

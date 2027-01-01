@@ -4,9 +4,13 @@ import React, { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@shared/lib/style-utils";
 
+const openDialogs: HTMLElement[] = [];
+let previousBodyOverflow = "";
+
 type ModalProps = {
   isOpen: boolean;
   onClose: () => void;
+  onRestoreFocus?: () => void;
   withBackground?: boolean;
   className?: string;
   children?: React.ReactNode;
@@ -17,6 +21,7 @@ type ModalProps = {
 const Modal: React.FC<ModalProps> = ({
   isOpen,
   onClose,
+  onRestoreFocus,
   withBackground = false,
   className,
   children,
@@ -25,34 +30,45 @@ const Modal: React.FC<ModalProps> = ({
 }) => {
   const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
-  const previousActiveElementRef = useRef<HTMLElement | null>(null);
-  const wasOpenRef = useRef(false);
+  const onRestoreFocusRef = useRef(onRestoreFocus);
 
   useEffect(() => {
     onCloseRef.current = onClose;
-  }, [onClose]);
+    onRestoreFocusRef.current = onRestoreFocus;
+  }, [onClose, onRestoreFocus]);
 
   useEffect(() => {
-    if (!isOpen) {
-      return;
-    }
+    const dialog = dialogRef.current;
+    if (!isOpen || !dialog) return;
 
-    previousActiveElementRef.current =
-      document.activeElement as HTMLElement | null;
+    const previousActiveElement =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+
+    if (openDialogs.length === 0) {
+      previousBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+    }
+    openDialogs.push(dialog);
+
+    const isTopDialog = () => openDialogs.at(-1) === dialog;
 
     const focusableSelector =
       'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-    const focusFirstElement = () => {
-      const dialog = dialogRef.current;
-
-      if (!dialog) {
-        return;
-      }
-
-      const focusableElements = Array.from(
+    const getFocusableElements = (dialog: HTMLElement) =>
+      Array.from(
         dialog.querySelectorAll<HTMLElement>(focusableSelector),
-      ).filter((element) => !element.hasAttribute("disabled"));
+      ).filter(
+        (element) =>
+          element.tabIndex >= 0 && element.getClientRects().length > 0,
+      );
+
+    const focusFirstElement = () => {
+      if (!isTopDialog()) return;
+
+      const focusableElements = getFocusableElements(dialog);
 
       const firstElement = focusableElements[0] ?? dialog;
       firstElement.focus();
@@ -60,8 +76,11 @@ const Modal: React.FC<ModalProps> = ({
 
     const timer = window.setTimeout(focusFirstElement, 0);
 
-    const handleEscape = (e: KeyboardEvent) => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (!isTopDialog() || e.defaultPrevented || e.isComposing) return;
+
       if (e.key === "Escape") {
+        e.preventDefault();
         onCloseRef.current();
 
         return;
@@ -71,15 +90,7 @@ const Modal: React.FC<ModalProps> = ({
         return;
       }
 
-      const dialog = dialogRef.current;
-
-      if (!dialog) {
-        return;
-      }
-
-      const focusableElements = Array.from(
-        dialog.querySelectorAll<HTMLElement>(focusableSelector),
-      ).filter((element) => !element.hasAttribute("disabled"));
+      const focusableElements = getFocusableElements(dialog);
 
       if (focusableElements.length === 0) {
         e.preventDefault();
@@ -91,7 +102,10 @@ const Modal: React.FC<ModalProps> = ({
       const firstElement = focusableElements[0];
       const lastElement = focusableElements[focusableElements.length - 1];
 
-      if (e.shiftKey && document.activeElement === firstElement) {
+      if (!dialog.contains(document.activeElement)) {
+        e.preventDefault();
+        (e.shiftKey ? lastElement : firstElement).focus();
+      } else if (e.shiftKey && document.activeElement === firstElement) {
         e.preventDefault();
         lastElement.focus();
       } else if (!e.shiftKey && document.activeElement === lastElement) {
@@ -100,33 +114,29 @@ const Modal: React.FC<ModalProps> = ({
       }
     };
 
-    document.addEventListener("keydown", handleEscape);
+    document.addEventListener("keydown", handleKeyDown);
 
     return () => {
       window.clearTimeout(timer);
-      document.removeEventListener("keydown", handleEscape);
-    };
-  }, [isOpen]);
-
-  useEffect(() => {
-    if (!isOpen && wasOpenRef.current) {
-      previousActiveElementRef.current?.focus();
-      previousActiveElementRef.current = null;
-    }
-
-    wasOpenRef.current = isOpen;
-  }, [isOpen]);
-
-  // body 스크롤 방지
-  useEffect(() => {
-    if (isOpen) {
-      document.body.style.overflow = "hidden";
-    } else {
-      document.body.style.overflow = "";
-    }
-
-    return () => {
-      document.body.style.overflow = "";
+      document.removeEventListener("keydown", handleKeyDown);
+      const wasTop = isTopDialog();
+      openDialogs.splice(openDialogs.indexOf(dialog), 1);
+      if (openDialogs.length === 0) {
+        document.body.style.overflow = previousBodyOverflow;
+      }
+      if (wasTop) {
+        const remainingDialog = openDialogs.at(-1);
+        if (
+          remainingDialog &&
+          !remainingDialog.contains(previousActiveElement)
+        ) {
+          remainingDialog.focus();
+        } else if (onRestoreFocusRef.current) {
+          onRestoreFocusRef.current();
+        } else {
+          previousActiveElement?.focus();
+        }
+      }
     };
   }, [isOpen]);
 

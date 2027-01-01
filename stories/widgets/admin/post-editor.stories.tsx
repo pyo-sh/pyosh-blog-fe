@@ -1,6 +1,8 @@
 import { useState } from "react";
 import type { Meta, StoryObj } from "@storybook/react";
 import { http, HttpResponse } from "msw";
+import { EditorAssetGallery } from "@features/asset-uploader";
+import { createAssetGalleryHandlers } from "../../mocks/asset-gallery-handlers";
 import {
   PostForm,
   mapPostToFormValues,
@@ -12,6 +14,10 @@ const meta: Meta<typeof PostForm> = {
   component: PostForm,
   parameters: {
     layout: "padded",
+    msw: { handlers: createAssetGalleryHandlers() },
+  },
+  args: {
+    ImageGallery: EditorAssetGallery,
   },
 };
 
@@ -130,6 +136,7 @@ function AttachmentHydrationHarness() {
       </button>
       <output data-testid="saved-thumbnail">{savedThumbnail}</output>
       <PostForm
+        ImageGallery={EditorAssetGallery}
         initialValues={initialValues}
         onSuccess={(post) => {
           setInitialValues(mapPostToFormValues(post));
@@ -142,5 +149,6 @@ function AttachmentHydrationHarness() {
 
 /** Keeps the same form mounted after save to exercise refreshed initialValues. */
 export const AttachmentHydration: Story = {
+  parameters: { msw: { handlers: [] } },
   render: () => <AttachmentHydrationHarness />,
 };

@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import { Icon } from "@iconify/react/offline";
-import checkCircleLinear from "@iconify-icons/solar/check-circle-linear";
 import checkSquareLinear from "@iconify-icons/solar/check-square-linear";
 import linkMinimalistic2Linear from "@iconify-icons/solar/link-minimalistic-2-linear";
 import { useLongPress } from "../lib/use-long-press";
@@ -20,6 +19,8 @@ import { cn } from "@shared/lib/style-utils";
 interface AssetGridProps {
   assets: Asset[];
   totalCount: number;
+  hasFilters: boolean;
+  detailAssetId: number | null;
   selectionMode: boolean;
   selectedIds: number[];
   deletingIds: number[];
@@ -38,6 +39,8 @@ interface AssetGridProps {
 export function AssetGrid({
   assets,
   totalCount,
+  hasFilters,
+  detailAssetId,
   selectionMode,
   selectedIds,
   deletingIds,
@@ -76,6 +79,7 @@ export function AssetGrid({
               index={index}
               selectionMode={selectionMode}
               isSelected={selectedIds.includes(asset.id)}
+              isDetailOpen={detailAssetId === asset.id}
               isDeleting={deletingIds.includes(asset.id)}
               isCopied={copiedAssetId === asset.id}
               isPending={isPending}
@@ -88,10 +92,15 @@ export function AssetGrid({
         </div>
       ) : (
         <div className="rounded-[1.25rem] border border-dashed border-border-3 px-6 py-12 text-center">
-          <p className="text-lg font-semibold text-text-1">에셋이 없습니다.</p>
+          <p className="text-lg font-semibold text-text-1">
+            {hasFilters
+              ? "검색 조건에 맞는 에셋이 없습니다."
+              : "에셋이 없습니다."}
+          </p>
           <p className="mt-2 text-sm text-text-4">
-            먼저 이미지를 업로드한 뒤 갤러리에서 상세 보기와 선택 모드를 사용할
-            수 있습니다.
+            {hasFilters
+              ? "검색어나 카테고리를 변경해 보세요."
+              : "먼저 이미지를 업로드한 뒤 갤러리에서 확인해 주세요."}
           </p>
         </div>
       )}
@@ -104,6 +113,7 @@ function AssetGridCard({
   index,
   selectionMode,
   isSelected,
+  isDetailOpen,
   isDeleting,
   isCopied,
   isPending,
@@ -116,6 +126,7 @@ function AssetGridCard({
   index: number;
   selectionMode: boolean;
   isSelected: boolean;
+  isDetailOpen: boolean;
   isDeleting: boolean;
   isCopied: boolean;
   isPending: boolean;
@@ -137,17 +148,18 @@ function AssetGridCard({
       onEnterSelectionMode();
       onToggleSelect(asset.id, index, { shiftKey: false });
     },
-    onClick: () => {
+    onClick: (event) => {
       if (isPending) {
         return;
       }
 
       if (selectionMode) {
-        onToggleSelect(asset.id, index, { shiftKey: false });
+        onToggleSelect(asset.id, index, { shiftKey: event.shiftKey });
 
         return;
       }
 
+      event.currentTarget.focus({ preventScroll: true });
       onOpenDetail(asset.id);
     },
   });
@@ -156,112 +168,79 @@ function AssetGridCard({
     <article
       className={cn(
         "group relative overflow-hidden rounded-xl border border-border-4 bg-background-2 transition-all",
-        isSelected
+        isSelected || isDetailOpen
           ? "border-primary-1 shadow-[0_0_0_3px_rgba(138,111,224,0.12)]"
           : "hover:border-border-3",
         longPress.isPressing && "border-primary-1 bg-primary-1/5",
       )}
     >
-      <div
-        role="button"
-        tabIndex={0}
+      <button
+        type="button"
         {...longPress.bind}
-        onKeyDown={(event) => {
-          if (event.target !== event.currentTarget) {
-            return;
-          }
-
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            if (selectionMode) {
-              onToggleSelect(asset.id, index, { shiftKey: event.shiftKey });
-            } else {
-              onOpenDetail(asset.id);
-            }
-          }
-        }}
-        className="block w-full text-left"
+        className="absolute inset-0 z-10 rounded-xl focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary-1"
+        disabled={isPending}
+        aria-label={getAssetDisplayName(asset)}
         aria-pressed={selectionMode ? isSelected : undefined}
-      >
-        <AssetCardMedia asset={asset} />
+        aria-current={isDetailOpen ? "true" : undefined}
+      />
+      <AssetCardMedia asset={asset} />
 
-        {selectionMode ? (
-          <div className="absolute left-3 top-3 z-10">
-            <input
-              type="checkbox"
-              checked={isSelected}
-              readOnly
-              aria-hidden="true"
-              className="h-4 w-4 cursor-pointer rounded border-border-3 accent-primary-1"
-            />
+      {selectionMode ? (
+        <input
+          type="checkbox"
+          checked={isSelected}
+          readOnly
+          tabIndex={-1}
+          aria-hidden="true"
+          className="pointer-events-none absolute left-3 top-3 h-4 w-4 rounded border-border-3 accent-primary-1"
+        />
+      ) : (
+        <button
+          type="button"
+          onClick={() => onCopyUrl(asset)}
+          className="absolute right-3 top-3 z-20 inline-flex h-8 w-8 items-center justify-center rounded-lg bg-black/35 p-0 text-white opacity-0 transition-all group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-black/50"
+          aria-label={`${getAssetDisplayName(asset)} URL ${isCopied ? "복사됨" : "복사"}`}
+          title={isCopied ? "복사됨" : "URL 복사"}
+        >
+          <Icon icon={linkMinimalistic2Linear} width="14" />
+        </button>
+      )}
+
+      <div className="p-3">
+        <div className="space-y-1">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <p className="truncate text-[13px] font-medium leading-none text-text-1">
+                {getAssetDisplayName(asset)}
+              </p>
+              <p className="mt-1 truncate text-xs leading-none text-text-4">
+                {getAssetFilename(asset.url)}
+              </p>
+            </div>
             <span
               className={cn(
-                "sr-only inline-flex min-h-9 min-w-9 items-center justify-center rounded-full border px-2 text-xs font-semibold shadow-sm backdrop-blur",
-                isSelected
-                  ? "border-primary-1 bg-primary-1 text-white"
-                  : "border-border-3 bg-background-1/90 text-text-3",
+                "shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-none",
+                getAssetCategoryTone(asset.category),
               )}
             >
-              {isSelected ? <Icon icon={checkCircleLinear} width="16" /> : ""}
+              {asset.category.name}
             </span>
           </div>
-        ) : null}
-
-        {!selectionMode ? (
-          <div className="absolute right-3 top-3 z-10">
-            <button
-              type="button"
-              onPointerDown={(event) => event.stopPropagation()}
-              onPointerUp={(event) => event.stopPropagation()}
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                onCopyUrl(asset);
-              }}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-black/35 p-0 text-white opacity-0 transition-all group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-black/50"
-              title={isCopied ? "복사됨" : "URL 복사"}
-            >
-              <Icon icon={linkMinimalistic2Linear} width="14" />
-            </button>
-          </div>
-        ) : null}
-
-        <div className="p-3">
-          <div className="space-y-1">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <p className="truncate text-[13px] font-medium leading-none text-text-1">
-                  {getAssetDisplayName(asset)}
-                </p>
-                <p className="mt-1 truncate text-xs leading-none text-text-4">
-                  {getAssetFilename(asset.url)}
-                </p>
-              </div>
-              <span
-                className={cn(
-                  "shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-none",
-                  getAssetCategoryTone(asset.category),
-                )}
-              >
-                {asset.category.name}
-              </span>
-            </div>
-            <p className="truncate text-xs leading-none text-text-4">
-              {formatAssetFileSize(asset.sizeBytes)} /{" "}
-              {formatAssetResolution(asset.width, asset.height)} /{" "}
-              {formatAssetDate(asset.createdAt)}
+          <p className="truncate text-xs leading-none text-text-4">
+            {formatAssetFileSize(asset.sizeBytes)} /{" "}
+            {formatAssetResolution(asset.width, asset.height)} /{" "}
+            {formatAssetDate(asset.createdAt)}
+          </p>
+          {isCopied ? (
+            <p className="text-[11px] leading-none text-primary-1">
+              URL 복사됨
             </p>
-            {isCopied ? (
-              <p className="text-[11px] leading-none text-primary-1">
-                URL 복사됨
-              </p>
-            ) : null}
-            {isDeleting ? (
-              <p className="text-[11px] leading-none text-negative-1">
-                삭제 중...
-              </p>
-            ) : null}
-          </div>
+          ) : null}
+          {isDeleting ? (
+            <p className="text-[11px] leading-none text-negative-1">
+              삭제 중...
+            </p>
+          ) : null}
         </div>
       </div>
     </article>

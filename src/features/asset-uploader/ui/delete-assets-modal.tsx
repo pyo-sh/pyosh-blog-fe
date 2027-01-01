@@ -1,6 +1,7 @@
 import { Modal, Spinner } from "@shared/ui/libs";
 
 interface DeleteAssetsModalProps {
+  embedded?: boolean;
   ids: number[];
   isDeleting: boolean;
   onCancel: () => void;
@@ -8,24 +9,18 @@ interface DeleteAssetsModalProps {
 }
 
 export function DeleteAssetsModal({
+  embedded = false,
   ids,
   isDeleting,
   onCancel,
   onConfirm,
 }: DeleteAssetsModalProps) {
-  return (
-    <Modal
-      isOpen={ids.length > 0}
-      onClose={onCancel}
-      withBackground
-      aria-label={ids.length === 1 ? "에셋 삭제 확인" : "에셋 일괄 삭제 확인"}
-      className="w-[min(100%,30rem)] p-0 text-left"
-    >
+  if (ids.length === 0) return null;
+
+  const confirmation = (
+    <div>
       <div className="border-b border-border-3 px-6 py-5">
-        <p className="text-body-xs uppercase tracking-[0.2em] text-text-4">
-          Delete assets
-        </p>
-        <h2 className="mt-2 text-xl font-semibold text-text-1">
+        <h2 className="text-xl font-semibold text-text-1">
           {ids.length === 1
             ? "이 에셋을 삭제할까요?"
             : `${ids.length}개의 에셋을 삭제할까요?`}
@@ -66,6 +61,20 @@ export function DeleteAssetsModal({
           )}
         </button>
       </div>
+    </div>
+  );
+
+  return embedded ? (
+    confirmation
+  ) : (
+    <Modal
+      isOpen
+      onClose={onCancel}
+      withBackground
+      aria-label={ids.length === 1 ? "에셋 삭제 확인" : "에셋 일괄 삭제 확인"}
+      className="w-[min(100%,30rem)] p-0 text-left"
+    >
+      {confirmation}
     </Modal>
   );
 }

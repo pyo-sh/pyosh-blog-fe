@@ -41,7 +41,7 @@ test("real Fastify: temporary upload → save transaction → permanent list/req
     );
     await page
       .getByRole("dialog", { name: "이미지 삽입" })
-      .locator('input[type="file"]')
+      .getByLabel("기기에서 본문에 추가")
       .setInputFiles(files(prefix, 1));
     const uploaded = await response;
     expect(uploaded.status()).toBe(201);
