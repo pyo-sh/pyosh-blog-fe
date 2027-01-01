@@ -267,6 +267,7 @@ export function AssetUploader({
       }
 
       setSelectedIds((current) => current.filter((id) => !deletedSet.has(id)));
+      setLastSelectedIndex(null);
       await queryClient.invalidateQueries({ queryKey: adminAssetKeys.all() });
       setDeleteTargetIds([]);
       setDetailDeleteIndex(null);
@@ -915,11 +916,11 @@ export function AssetUploader({
     >
       <div
         className={cn(
-          "h-full min-h-0 flex-col [@media(max-height:560px)]:overflow-y-auto [@media(max-height:560px)]:overscroll-contain",
+          "h-full min-h-0 flex-col overflow-y-auto overscroll-contain",
           activePanel ? "hidden" : "flex",
         )}
       >
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border-3 px-4 py-3 sm:px-6">
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border-3 px-4 py-3 sm:px-6">
           <h2
             ref={galleryHeading}
             tabIndex={-1}
@@ -952,8 +953,10 @@ export function AssetUploader({
             </button>
           </div>
         </header>
-        <div className="relative z-10 px-4 pt-4 sm:px-6">{toolbar}</div>
-        <div className="isolate flex min-h-0 flex-1 flex-col gap-4 overflow-auto overscroll-contain px-4 py-4 sm:px-6 [@media(max-height:560px)]:flex-none [@media(max-height:560px)]:overflow-visible">
+        <div className="relative z-10 shrink-0 px-4 pt-4 sm:px-6">
+          {toolbar}
+        </div>
+        <div className="isolate flex min-h-40 flex-1 flex-col gap-4 overflow-auto px-4 py-4 sm:px-6 [@media(max-height:560px)]:flex-none [@media(max-height:560px)]:overflow-visible">
           {uploadPanel}
           <div
             className={cn(

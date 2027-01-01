@@ -285,6 +285,29 @@ test("long press and Shift-click select a range, then a bulk category change ref
   await expect(dialog.getByText("총 3개", { exact: true })).toBeVisible();
 });
 
+test("bulk deletion clears the previous Shift-selection anchor", async ({
+  page,
+}) => {
+  await story(page, "browse");
+  const dialog = gallery(page);
+  await button(dialog, "선택").click();
+  await card(dialog, "gallery-01.png").click();
+  await card(dialog, "gallery-03.png").click();
+  await expect(dialog.getByText("선택됨 2개", { exact: true })).toBeVisible();
+  await button(dialog, "삭제").click();
+  const confirmation = page.getByRole("dialog", {
+    name: "에셋 일괄 삭제 확인",
+  });
+  await button(confirmation, "삭제").click();
+  await expect(dialog.getByText("선택됨 0개", { exact: true })).toBeVisible();
+  await expect(card(dialog, "gallery-03.png")).toHaveCount(0);
+
+  const asset = card(dialog, "gallery-06.png");
+  await asset.click({ modifiers: ["Shift"] });
+  await expect(asset).toHaveAttribute("aria-pressed", "true");
+  await expect(dialog.getByText("선택됨 1개", { exact: true })).toBeVisible();
+});
+
 test("closing the gallery clears bulk selection before reopening", async ({
   page,
 }) => {
@@ -362,6 +385,33 @@ test("mobile gallery puts details below the grid and keeps the insert action in 
   );
   await expect(pagination.getByText("…", { exact: true })).toHaveCount(2);
   await expect(jumpForward).toBeInViewport({ ratio: 1 });
+  await jumpForward.click();
+  await expect(button(pagination, "Page 11")).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+});
+
+test("short portrait gallery keeps the grid and pagination reachable during bulk selection", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await story(page, "mobile");
+  const dialog = gallery(page);
+  const pagination = dialog.getByRole("navigation", {
+    name: "관리자 에셋 페이지네이션",
+  });
+  const jumpForward = button(pagination, "5 pages forward");
+  await jumpForward.click();
+  await expect(pagination.getByText("…", { exact: true })).toHaveCount(2);
+  await button(dialog, "선택").click();
+  await card(dialog, "gallery-91.png").click();
+  const lastAsset = card(dialog, "gallery-108.png");
+  await lastAsset.click();
+  await expect(lastAsset).toBeInViewport();
+  await expect(lastAsset).toHaveAttribute("aria-pressed", "true");
+  await expect(dialog.getByText("선택됨 2개", { exact: true })).toBeVisible();
+
   await jumpForward.click();
   await expect(button(pagination, "Page 11")).toHaveAttribute(
     "aria-current",
